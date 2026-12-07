@@ -33,6 +33,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y luajit
 
+      - name: Install Python audio deps (for the baked cue)
+        run: pip install soundfile numpy
+
+      - name: Verify the baked audio module matches the source recording
+        run: python3 tools/encode_sfx.py --check
+
       - name: Lint (Luau portability, dot-calls, client-only rules)
         run: luajit tools/lint.lua
 
