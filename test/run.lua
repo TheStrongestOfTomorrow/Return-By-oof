@@ -883,7 +883,121 @@ do
 end
 
 -- =====================================================================
-print("\n=== 14. Bundled dist/return-by-death.lua ===")
+print("\n=== 15. The bundled recording (fetch -> import -> getcustomasset) ===")
+do
+	local Library = require("src.audio.library")
+	local Fetch = require("src.audio.fetch")
+
+	-- What the file in the repository actually is, measured.
+	checkEq("the bundled cue is the return-by-death sting", Library.BUNDLED.cue, "return_by_death")
+	check("startAt skips the measured lead silence",
+		Library.BUNDLED.startAt > 0.70 and Library.BUNDLED.startAt < 0.90,
+		tostring(Library.BUNDLED.startAt))
+	check("makeup gain compensates for a quiet file", Library.GAIN > 1.5)
+	check("the saved name matches an alias exactly",
+		require("src.audio.sources").matchCue(Library.BUNDLED.name) == "return_by_death")
+
+	local adjust = Library.adjustFor("return_by_death")
+	check("adjust reports the seek point", adjust.startAt == Library.BUNDLED.startAt)
+	check("an untouched cue plays from zero", Library.adjustFor("ui_tick").startAt == 0)
+
+	-- URL policy: this script may only stream from the repo it ships in.
+	check("https + allowlisted host is allowed", Fetch.checkUrl(Library.BUNDLED.url) == true)
+	local okHttp = Fetch.checkUrl("http://raw.githubusercontent.com/a.mp3")
+	check("http is refused", okHttp == false)
+	local okEvil = Fetch.checkUrl("https://evil.example.com/a.mp3")
+	check("an unlisted host is refused", okEvil == false)
+	check("a non-string url is refused", Fetch.checkUrl(nil) == false)
+
+	-- Filenames: only audio, only basenames, never traversal.
+	check("a plain audio name is allowed", Fetch.safeName("call_of_the_witch.mp3") ~= nil)
+	check("traversal is refused", Fetch.safeName("../../etc/passwd.mp3") == nil)
+	check("separators are refused", Fetch.safeName("a/b.mp3") == nil)
+	check("a non-audio extension is refused", Fetch.safeName("cover.png") == nil)
+	check("exactly the allowlisted extensions pass",
+		Fetch.safeName("x.mp3") ~= nil and Fetch.safeName("x.ogg") ~= nil
+		and Fetch.safeName("x.flac") ~= nil and Fetch.safeName("x.wav") ~= nil
+		and Fetch.safeName("x.m4a") ~= nil)
+
+	-- A simulated executor, serving real mp3 bytes.
+	local files, folders = {}, {}
+	local fetches = {}
+	_G.isfile = function(p) return files[p] ~= nil end
+	_G.writefile = function(p, data) files[p] = data end
+	_G.readfile = function(p) return files[p] end
+	_G.makefolder = function(p) folders[p] = true end
+	_G.isfolder = function(p) return folders[p] == true end
+	_G.listfiles = function(p)
+		local out, prefix = {}, tostring(p):gsub("/+$", "") .. "/"
+		for path in pairs(files) do
+			if path:sub(1, #prefix) == prefix then out[#out + 1] = path end
+		end
+		table.sort(out)
+		return out
+	end
+	_G.getcustomasset = function(p) return "rbxasset://" .. p end
+
+	-- 512+ bytes of a valid MP3 (ID3 header) so validation passes.
+	local id3 = "ID3\4\0\0\0\0\0\0" .. string.rep("\0", 600)
+	local served = id3
+	_G.game = {
+		HttpGet = function(url)
+			fetches[#fetches + 1] = url
+			return served
+		end,
+	}
+
+	local Sources = require("src.audio.sources")
+	local okDl, gotPath, meta = Fetch.ensureBundledCue({
+		spec = Library.BUNDLED,
+		dir = "return-by-death/audio/import",
+		sources = Sources,
+	})
+	check("the bundled cue downloads", okDl == true, tostring(gotPath))
+	checkEq("it lands in the import folder",
+		gotPath, "return-by-death/audio/import/" .. Library.BUNDLED.name)
+	check("the bytes are on disk", files[gotPath] ~= nil and #files[gotPath] == #id3)
+	checkEq("exactly one fetch happened", #fetches, 1)
+	check("it fetched the repository url", fetches[1] == Library.BUNDLED.url)
+
+	-- Re-running must not re-download.
+	local ok2, _, meta2 = Fetch.ensureBundledCue({
+		spec = Library.BUNDLED, dir = "return-by-death/audio/import", sources = Sources,
+	})
+	check("a second run reuses the file", ok2 == true and meta2.existing == true)
+	checkEq("no second fetch", #fetches, 1)
+
+	-- A body that is not audio must not be written.
+	served = string.rep("X", 800)
+	local okJunk, reason = Fetch.ensureBundledCue({
+		spec = Library.BUNDLED, dir = "return-by-death/audio/import",
+		sources = Sources, force = true,
+	})
+	check("a non-audio body is rejected", okJunk == false, tostring(reason))
+
+	-- And the whole thing must resolve through the cache as a user file.
+	served = id3
+	local AC = require("src.audio.assetcache")
+	local loader = AC.createLoader({
+		env = _G, sync = true,
+		importDirs = { "return-by-death/audio/import" },
+		fetchBundled = true,
+	})
+	local bundled = loader.bundled()
+	check("the cache reports the bundled download", bundled.ok == true)
+	local origin = loader.resolve("return_by_death")
+	checkEq("the recording wins over the synth", origin, "user")
+	local uri = loader.load("return_by_death")
+	check("it resolves to a custom asset", type(uri) == "string" and uri:find("rbxasset://") ~= nil)
+
+	for _, name in ipairs({ "isfile", "writefile", "readfile", "makefolder",
+		"isfolder", "listfiles", "getcustomasset", "game" }) do
+		_G[name] = nil
+	end
+end
+
+-- =====================================================================
+print("\n=== 16. Bundled dist/return-by-death.lua ===")
 do
 	local fh = io.open("dist/return-by-death.lua", "rb")
 	if not fh then

@@ -27,6 +27,8 @@ local REQUIRED_MODULES = {
 	"mods.presets",
 	"src.audio.assetcache",
 	"src.audio.cues",
+	"src.audio.fetch",
+	"src.audio.library",
 	"src.audio.manager",
 	"src.audio.sources",
 	"src.audio.synth",

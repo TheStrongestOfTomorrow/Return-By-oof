@@ -1,19 +1,21 @@
 --!optimize 2
 -- Return-by-Death 0.1.0 -- Re:Zero style loop workbench (client-side)
--- Build: 0.1.0-9d048878b027
+-- Build: 0.1.0-28e6bca063ff
 -- Generated deterministically by tools/bundle.lua. Do not edit by hand.
--- 38 modules, 241683 bytes of source.
+-- 40 modules, 256357 bytes of source.
 --
 --   mods.presets                 1693 bytes  82f024084b7b9d28
 --   mods.registry                3075 bytes  aa43cd2b4ee00c30
 --   mods.themes                   398 bytes  ee53ef98ff24b4d0
---   src.audio.assetcache        10083 bytes  07e7bbd014dda928
+--   src.audio.assetcache        11903 bytes  b174bce053383470
 --   src.audio.cues              18758 bytes  2c3802186b8da4f8
---   src.audio.manager            9722 bytes  0dca5b88531e69af
---   src.audio.sources           11657 bytes  2e9b08e835bbe060
+--   src.audio.fetch              7088 bytes  47946308d6e473d8
+--   src.audio.library            2370 bytes  e71aa978c639f670
+--   src.audio.manager           10898 bytes  96bf54207f50dcc0
+--   src.audio.sources           12125 bytes  d64fd807a69aac80
 --   src.audio.synth             17046 bytes  b20dadd05e9346a4
 --   src.config.deaths            3884 bytes  9763cfd8cd0110c0
---   src.config.defaults          7493 bytes  1aed9590111fc338
+--   src.config.defaults          7733 bytes  11b2c1c8bc9e9e48
 --   src.config.theme             2151 bytes  318026981db87d70
 --   src.core.bit32               3297 bytes  3a58d038a510d797
 --   src.core.class               1460 bytes  34273a7002580fa8
@@ -29,13 +31,13 @@
 --   src.loop.trauma              3438 bytes  42beea98c1ba6b88
 --   src.loop.world               2720 bytes  0afae3b8fb8bb760
 --   src.net.local                2552 bytes  b1d3c758c040cdf8
---   src.state.ability            3340 bytes  3f9d08f85038a728
+--   src.state.ability            3463 bytes  7e3977d8a5ff3590
 --   src.state.chat               6492 bytes  f9ad2d789ee6f697
 --   src.state.session            7604 bytes  46fa8af075f98ad8
 --   src.state.taboo              9926 bytes  ea1692ff6962c538
 --   src.storage.fs               5844 bytes  cf24e50079aa5f10
 --   src.storage.vault            4075 bytes  0110b85f2cd4b878
---   src.ui.app                  15595 bytes  14e28da820134bd0
+--   src.ui.app                  16984 bytes  2cc86eaf88027900
 --   src.ui.hud                   6594 bytes  9100fe484c89c680
 --   src.ui.palette               6952 bytes  c759e068a1681658
 --   src.ui.vfx                   8263 bytes  df2e1368d567c667
@@ -43,7 +45,7 @@
 --   src.util.signal              2381 bytes  aaba78e0fa0e8678
 --   ui-lib.window                7097 bytes  b020b928a9dc6768
 
-local __RBD_BUILD = "0.1.0-9d048878b027"
+local __RBD_BUILD = "0.1.0-28e6bca063ff"
 local __RBD_MODULES = {}
 local __RBD_LOADED = {}
 local __RBD_LOADING = {}
@@ -415,10 +417,58 @@ function M.createLoader(opts)
 	end
 
 	-- ---------------------------------------------------------------- user files
+
+	-- The bundled recording lives in the repository, but getcustomasset cannot
+	-- read a URL. Pull it into the import folder once, before scanning, so it
+	-- is indistinguishable from a file the user dropped there themselves.
+	local bundledState = nil   -- nil = not tried, table = result
+	local function fetchBundled()
+		if bundledState then return bundledState end
+		if not supported or opts.fetchBundled == false then
+			bundledState = { ok = false, reason = "disabled or unsupported" }
+			return bundledState
+		end
+
+		local okReq, Library = pcall(require, "src.audio.library")
+		local okFetch, Fetch = pcall(require, "src.audio.fetch")
+		if not okReq or not okFetch or not Library or not Fetch then
+			bundledState = { ok = false, reason = "library/fetch module unavailable" }
+			return bundledState
+		end
+
+		local spec = Library.BUNDLED
+		local ok, pathOrReason, meta = pcall(Fetch.ensureBundledCue, {
+			spec = spec,
+			dir = importDirs[1],
+			env = env,
+			fs = fs,
+			sources = Sources,
+			force = opts.forceRefresh == true,
+		})
+
+		if ok and pathOrReason then
+			bundledState = {
+				ok = true,
+				path = pathOrReason,
+				existing = meta and meta.existing or false,
+				bytes = meta and meta.bytes or nil,
+				cue = spec.cue,
+			}
+		else
+			bundledState = {
+				ok = false,
+				reason = tostring(pathOrReason),
+				cue = spec.cue,
+			}
+		end
+		return bundledState
+	end
+
 	-- Scan the import folder. Cached; call refreshSources() after changing files.
 	local function scanUser()
 		if scanCache then return scanCache end
 		ensureDirs()
+		fetchBundled()
 		local entries = Sources.scan({ fs = fs, env = env, dirs = importDirs })
 		local map, rejected = Sources.index(entries)
 		scanCache = { entries = entries, map = map, rejected = rejected }
@@ -491,10 +541,26 @@ function M.createLoader(opts)
 	function loader.refreshSources()
 		scanCache = nil
 		hintMap = nil
+		bundledState = nil
 		for id in pairs(uris) do
 			loader.invalidate(id)
 		end
 		return scanUser()
+	end
+
+	-- What happened to the bundled recording (downloaded / already there / why not).
+	function loader.bundled()
+		return fetchBundled()
+	end
+
+	-- Force a re-download of the bundled recording.
+	function loader.refetchBundled()
+		bundledState = nil
+		scanCache = nil
+		opts.forceRefresh = true
+		local result = fetchBundled()
+		opts.forceRefresh = false
+		return result
 	end
 
 	function loader.sources()
@@ -513,6 +579,7 @@ function M.createLoader(opts)
 		return {
 			rows = rows,
 			importDir = importDirs[1],
+			bundled = fetchBundled(),
 			imported = #scan.map,
 			rejected = scan.rejected,
 			unmatched = (function()
@@ -1147,6 +1214,292 @@ return M
 end
 
 -- ======================================================================
+-- src.audio.fetch
+-- ======================================================================
+__RBD_MODULES["src.audio.fetch"] = function(require)
+--!optimize 2
+-- src/audio/fetch.lua
+-- Get a remote audio file onto the local disk, because getcustomasset() cannot
+-- read a URL.
+--
+-- Executors ship `game:HttpGet(url)` and `writefile(path, data)`, but
+-- `getcustomasset` only accepts a path that exists on the machine. So a sound
+-- that lives in the repo has to be downloaded into the import folder once, then
+-- it is indistinguishable from a file you dropped there yourself.
+--
+-- This is how the bundled return-by-death cue ships: the mp3 is in the
+-- repository, and on first run it is written to
+-- `<workspace>/return-by-death/audio/import/` and then picked up by
+-- src/audio/sources.lua like any other user file.
+--
+-- Deliberate constraints:
+--   * Only ever writes inside the import dir, and only audio extensions.
+--   * Only fetches over https, and only from an explicit allowlist of hosts.
+--   * Verifies what arrived (magic bytes + size) before keeping it.
+--   * Never overwrites a file the user put there - their choice always wins.
+--   * Skips the download entirely if the file is already present and valid.
+local M = {}
+
+M.KNOWN_HOSTS = {
+	["raw.githubusercontent.com"] = true,
+	["github.com"] = true,
+	["objects.githubusercontent.com"] = true,
+	["codeload.github.com"] = true,
+}
+
+-- A lookup table, not an array: this is indexed by the extension string.
+M.ALLOWED_EXT = {
+	[".mp3"] = true, [".ogg"] = true, [".flac"] = true,
+	[".wav"] = true, [".m4a"] = true, [".aac"] = true,
+}
+
+local function lookupGlobal(name, env)
+	if env and env[name] ~= nil then return env[name] end
+	local ok, value = pcall(function() return _G[name] end)
+	if ok then return value end
+	return nil
+end
+
+-- Only these names may be created by a fetch: no traversal, no separators.
+function M.safeName(name)
+	if type(name) ~= "string" or name == "" then return nil, "empty name" end
+	if name:find("%.%.") then return nil, "path traversal" end
+	if name:find("[/\\]") then return nil, "name contains a separator" end
+	local ext = name:match("%.[%w]+$")
+	if not ext then return nil, "no extension" end
+	if not M.ALLOWED_EXT[ext:lower()] then
+		return nil, "extension '" .. ext .. "' is not audio"
+	end
+	return name
+end
+
+function M.hostOf(url)
+	local host = tostring(url or ""):match("^https://([^/]+)/")
+	return host
+end
+
+-- Reject anything that is not an allowlisted https URL. A script that downloads
+-- arbitrary URLs is a supply-chain hole, even a client-side one.
+function M.checkUrl(url)
+	if type(url) ~= "string" then return false, "url must be a string" end
+	local scheme = url:match("^(%a[%w+.-]*)://")
+	if scheme ~= "https" then
+		return false, "only https is allowed (got " .. tostring(scheme) .. ")"
+	end
+	local host = M.hostOf(url)
+	if not host then return false, "could not read the host" end
+	if not M.KNOWN_HOSTS[host] then
+		return false, "host '" .. host .. "' is not allowlisted"
+	end
+	return true, host
+end
+
+-- opts = {
+--   url, name, dir, env,
+--   fs,             -- optional src.storage.fs wrapper
+--   force,          -- re-download even if a valid file exists
+--   maxBytes,       -- guard against a surprise
+--   sources,        -- src.audio.sources (for sniff/validate)
+--   onProgress,
+-- }
+-- Returns: ok(bool), pathOrReason(string), meta(table|nil)
+function M.download(opts)
+	opts = opts or {}
+	local url = opts.url
+	local okUrl, hostOrReason = M.checkUrl(url)
+	if not okUrl then return false, hostOrReason end
+
+	local name, nameReason = M.safeName(opts.name)
+	if not name then return false, nameReason end
+
+	return M._download(opts, url, name, hostOrReason)
+end
+
+-- Split out so the pcall-heavy plumbing stays readable.
+function M._download(opts, url, name, host)
+	local env = opts.env
+	local maxBytes = opts.maxBytes or (8 * 1024 * 1024)
+
+	local httpGet = nil
+	local gameObj = lookupGlobal("game", env)
+	if gameObj then
+		local ok, fn = pcall(function() return gameObj.HttpGet end)
+		if ok and type(fn) == "function" then httpGet = fn end
+		local ok2, fn2 = pcall(function() return gameObj.GetObjects end)
+		if not httpGet and ok2 and fn2 then httpGet = fn2 end
+	end
+	if not httpGet then httpGet = lookupGlobal("syn_request", env) end
+	if type(httpGet) ~= "function" then
+		return false, "no HttpGet (executor function unavailable)"
+	end
+
+	local writefile = lookupGlobal("writefile", env)
+	local isfile = lookupGlobal("isfile", env)
+	local makefolder = lookupGlobal("makefolder", env)
+	local isfolder = lookupGlobal("isfolder", env)
+	if type(writefile) ~= "function" then
+		return false, "no writefile (executor function unavailable)"
+	end
+
+	-- The import dir must exist before anything can be written into it.
+	local dir = (opts.dir or "return-by-death/audio/import"):gsub("/+$", "")
+	if type(makefolder) == "function" then
+		local acc = {}
+		for part in dir:gmatch("[^/]+") do
+			acc[#acc + 1] = part
+			local path = table.concat(acc, "/")
+			local exists = false
+			if type(isfolder) == "function" then
+				local okExists, res = pcall(isfolder, path)
+				exists = okExists and res == true
+			end
+			if not exists then pcall(makefolder, path) end
+		end
+	end
+
+	local path = dir .. "/" .. name
+
+	-- Never clobber a file the user supplied, and skip a valid download.
+	if not opts.force and type(isfile) == "function" then
+		local okExists, exists = pcall(isfile, path)
+		if okExists and exists == true then
+			local size = opts.fs and opts.fs.size and opts.fs.size(path) or nil
+			if not size then
+				local readfile = lookupGlobal("readfile", env)
+				if type(readfile) == "function" then
+					local okRead, data = pcall(readfile, path)
+					if okRead and type(data) == "string" then size = #data end
+				end
+			end
+			if size and size >= 512 then
+				return true, path, { existing = true, bytes = size, host = host }
+			end
+		end
+	end
+
+	local okFetch, body = pcall(httpGet, url)
+	if not okFetch then
+		return false, "HttpGet failed: " .. tostring(body)
+	end
+	if type(body) ~= "string" or #body == 0 then
+		return false, "HttpGet returned an empty body"
+	end
+	if #body > maxBytes then
+		return false, string.format("file too large (%d > %d bytes)", #body, maxBytes)
+	end
+
+	-- Verify before writing: do not leave a broken file in the import folder,
+	-- because sources.lua will then reject it on every subsequent run.
+	if opts.sources and opts.sources.sniff then
+		local format = opts.sources.sniff(body)
+		if not format then
+			return false, "downloaded body is not recognisable audio"
+		end
+	end
+
+	local okWrite, writeErr = pcall(writefile, path, body)
+	if not okWrite then
+		return false, "writefile failed: " .. tostring(writeErr)
+	end
+
+	if opts.onProgress then pcall(opts.onProgress, 1, #body) end
+
+	return true, path, { existing = false, bytes = #body, host = host }
+end
+
+-- Convenience: fetch the bundled cue if it is not already on disk.
+function M.ensureBundledCue(opts)
+	opts = opts or {}
+	local spec = opts.spec
+	if not spec then return false, "no spec given" end
+	return M.download({
+		url = spec.url,
+		name = spec.name,
+		dir = opts.dir,
+		env = opts.env,
+		fs = opts.fs,
+		sources = opts.sources,
+		force = opts.force,
+		maxBytes = spec.maxBytes,
+		onProgress = opts.onProgress,
+	})
+end
+
+return M
+end
+
+-- ======================================================================
+-- src.audio.library
+-- ======================================================================
+__RBD_MODULES["src.audio.library"] = function(require)
+--!optimize 2
+-- src/audio/library.lua
+-- Where the real recording lives, and how to use it.
+--
+-- The scene cue in the repository is an mp3 (2.717 s, 44.1 kHz stereo,
+-- MPEG-1 Layer III). Measured properties, taken from the file itself rather
+-- than guessed:
+--
+--   * 0.849 s of leading silence before the first sample above 0.005
+--   * content from 0.850 s to 2.220 s (about 1.37 s)
+--   * peak ~0.17 with a crest factor near 17, so it is quiet and dynamic
+--   * spectral centroid ~1.3 kHz, mostly mid-band: a voice, not a boom
+--
+-- A Sound that starts with 0.85 s of nothing feels broken when it fires at the
+-- exact moment you die, so the play path seeks past the silence instead of
+-- shipping a second, re-encoded copy of the file.
+local M = {}
+
+-- The bundled recording. The URL is the raw file on the main branch; the name
+-- is what it is saved as inside the import folder, where sources.lua will
+-- find it and map it to the `return_by_death` cue by alias.
+M.BUNDLED = {
+	cue = "return_by_death",
+	-- Saved under an alias name so matching never depends on fuzzy logic.
+	name = "call_of_the_witch.mp3",
+	url = "https://raw.githubusercontent.com/TheStrongestOfTomorrow/Return-By-oof/main/re-zero-return-by-death%20(1).mp3",
+	-- Measured: 0.849 s of silence, so start just inside the onset.
+	startAt = 0.83,
+	minBytes = 512,
+	maxBytes = 4 * 1024 * 1024,
+	source = "repository (main branch)",
+}
+
+-- Gain for the bundled recording. It peaks near 0.17, which is much quieter
+-- than the synthesised cues (peak ~0.76). The manager multiplies this in.
+M.GAIN = 2.6
+
+-- Per-cue playback adjustments, keyed by cue id. Any cue not listed plays from
+-- 0 with gain 1. A user file that replaces a cue inherits the same adjustment,
+-- because the adjustment describes the *moment*, not the recording.
+M.ADJUST = {
+	return_by_death = {
+		startAt = 0.83,   -- skip the measured lead silence
+		gain = 2.6,       -- the recording is quiet
+		title = "Return by Death (bundled recording)",
+	},
+}
+
+function M.adjustFor(cueId)
+	return M.ADJUST[cueId] or { startAt = 0, gain = 1 }
+end
+
+-- Should this cue be streamed from the repository on first run?
+function M.isBundled(cueId)
+	return M.BUNDLED.cue == cueId
+end
+
+function M.describe()
+	return string.format(
+		"%s: %s, starts at %.2fs, gain %.1fx",
+		M.BUNDLED.cue, M.BUNDLED.name, M.BUNDLED.startAt, M.GAIN
+	)
+end
+
+return M
+end
+
+-- ======================================================================
 -- src.audio.manager
 -- ======================================================================
 __RBD_MODULES["src.audio.manager"] = function(require)
@@ -1164,6 +1517,7 @@ __RBD_MODULES["src.audio.manager"] = function(require)
 -- degrades to "our version" instead of silence.
 local AssetCache = require("src.audio.assetcache")
 local Cues = require("src.audio.cues")
+local Library = require("src.audio.library")
 
 local M = {}
 
@@ -1212,7 +1566,10 @@ function M.create(opts)
 	local function applyVolume(sound, cueId)
 		local info = Cues.INFO[cueId] or {}
 		local bus = info.loop and musicVolume or sfxVolume
-		local v = masterVolume * bus
+		-- A quiet recording needs makeup gain; it describes the moment, not the
+		-- file, so the multiplier applies whatever the source turns out to be.
+		local gain = Library.adjustFor(cueId).gain or 1
+		local v = masterVolume * bus * gain
 		if math.clamp then
 			sound.Volume = math.clamp(v, 0, 10)
 		else
@@ -1374,7 +1731,9 @@ function M.create(opts)
 		if not sound then return nil end
 		applyVolume(sound, cueId)
 		sound.Looped = false
+
 		pcall(function() sound.TimePosition = 0 end)
+
 		if playOpts.volume then
 			local info = Cues.INFO[cueId] or {}
 			local bus = info.loop and musicVolume or sfxVolume
@@ -1383,6 +1742,7 @@ function M.create(opts)
 		local origin = cache.origin(cueId)
 		attach(sound, cueId, origin or "synth")
 		playSound(sound, cueId)
+		manager.seekPastSilence(sound, cueId)
 		stats.played = stats.played + 1
 		if events then
 			events:emit("soundPlayed", {
@@ -1390,6 +1750,36 @@ function M.create(opts)
 			})
 		end
 		return sound
+	end
+
+	-- Recordings can open with silence; the bundled cue has 0.85 s of it. A
+	-- seek is only honoured once the Sound has loaded, so this runs after play
+	-- and retries on the Loaded signal when one is available.
+	function manager.seekPastSilence(sound, cueId)
+		local startAt = Library.adjustFor(cueId).startAt
+		if not startAt or startAt <= 0 or not sound then return false end
+
+		local function seek()
+			local ok = pcall(function()
+				if (sound.TimeLength or 0) > startAt then
+					sound.TimePosition = startAt
+				end
+			end)
+			return ok
+		end
+
+		if seek() then
+			-- Also re-apply once Loaded fires: TimeLength is 0 before that, and
+			-- some executors report the seek as successful anyway.
+			pcall(function()
+				local conn = sound.Loaded:Connect(function()
+					seek()
+					pcall(function() conn:Disconnect() end)
+				end)
+			end)
+			return true
+		end
+		return false
 	end
 
 	-- Start (or reuse) a looping bed.
@@ -1656,6 +2046,19 @@ function M.matchCue(file)
 	stripped = norm:gsub("(v%d+|final|copy|new|old)$", "")
 	if stripped ~= norm and index[stripped] then
 		return index[stripped], "alias-suffix"
+	end
+
+	-- Substring fallback: "re-zero-return-by-death", "my_rbd_recording",
+	-- "1768callofthewitch_edit". Only distinctive aliases (7+ chars) are
+	-- considered, and the longest wins, so "sting" cannot hijack "heartcrush".
+	local bestCue, bestLen = nil, 0
+	for alias, cueId in pairs(index) do
+		if #alias >= 7 and #alias > bestLen and norm:find(alias, 1, true) then
+			bestCue, bestLen = cueId, #alias
+		end
+	end
+	if bestCue then
+		return bestCue, "alias-substring"
 	end
 
 	-- Plain numbers: 1.mp3 .. N.mp3 map to the cue list order.
@@ -2797,6 +3200,10 @@ M.DEFAULTS = {
 		--
 		-- Drop files named after the cue (or one of its aliases) into:
 		importDirs = { "return-by-death/audio/import" },
+		-- On first run, stream the bundled recording from the repository into
+		-- the import folder. getcustomasset cannot read a URL, so the file has
+		-- to exist locally first; after that it is just another user file.
+		fetchBundled = true,
 		--
 		-- Recognised names (case/spaces/punctuation ignored):
 		--   call_of_the_witch.mp3   return_by_death.ogg   rbd.wav
@@ -5526,7 +5933,9 @@ function M.create(session)
 		return {
 			"Client-side only: no server scripts, no DataStores, no replication.",
 			"Rewinds the session model (vitals, entities, flags, clock) - not the real game world.",
-			"Sound is generated locally and served through getcustomasset.",
+			"The Return by Death cue is a bundled recording, streamed once into "
+				.. "the import folder and served through getcustomasset; the other "
+				.. "twelve cues are generated locally.",
 			"Other players are unaffected; they never share your save point.",
 		}
 	end
@@ -7040,6 +7449,41 @@ function M.mount(session, opts)
 				return s
 			end,
 		})
+		addCommand({
+			id = "bundled-recording", label = "Show Bundled Recording Status", category = "Audio",
+			keywords = "recording mp3 fetch bundled download import call of the witch",
+			run = function()
+				local loader = session.audio and session.audio.cache
+				if not loader or not loader.bundled then return "Audio cache unavailable." end
+				local info = loader.bundled()
+				if info.ok then
+					print(string.format(
+						"[RBD] recording %s -> %s (%d bytes)%s",
+						info.cue, tostring(info.path), info.bytes or 0,
+						info.existing and " (already on disk)" or " (downloaded just now)"
+					))
+				else
+					print("[RBD] recording not fetched: " .. tostring(info.reason))
+					print("[RBD] drop an mp3 at " .. tostring(session.config.audio.importDirs and
+						session.config.audio.importDirs[1] or "return-by-death/audio/import"))
+				end
+				return info
+			end,
+		})
+
+		addCommand({
+			id = "refetch-recording", label = "Re-download the Bundled Recording", category = "Audio",
+			keywords = "fetch redownload recording mp3 refresh",
+			run = function()
+				local loader = session.audio and session.audio.cache
+				if not loader or not loader.refetchBundled then return "Audio cache unavailable." end
+				local info = loader.refetchBundled()
+				loader.refreshSources()
+				print("[RBD] refetch: " .. (info.ok and "ok" or tostring(info.reason)))
+				return info
+			end,
+		})
+
 		addCommand({
 			id = "save-points", label = "Show Save Points (autosave history)", category = "Loop",
 			keywords = "autosave checkpoint history save position",

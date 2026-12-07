@@ -121,10 +121,58 @@ function M.createLoader(opts)
 	end
 
 	-- ---------------------------------------------------------------- user files
+
+	-- The bundled recording lives in the repository, but getcustomasset cannot
+	-- read a URL. Pull it into the import folder once, before scanning, so it
+	-- is indistinguishable from a file the user dropped there themselves.
+	local bundledState = nil   -- nil = not tried, table = result
+	local function fetchBundled()
+		if bundledState then return bundledState end
+		if not supported or opts.fetchBundled == false then
+			bundledState = { ok = false, reason = "disabled or unsupported" }
+			return bundledState
+		end
+
+		local okReq, Library = pcall(require, "src.audio.library")
+		local okFetch, Fetch = pcall(require, "src.audio.fetch")
+		if not okReq or not okFetch or not Library or not Fetch then
+			bundledState = { ok = false, reason = "library/fetch module unavailable" }
+			return bundledState
+		end
+
+		local spec = Library.BUNDLED
+		local ok, pathOrReason, meta = pcall(Fetch.ensureBundledCue, {
+			spec = spec,
+			dir = importDirs[1],
+			env = env,
+			fs = fs,
+			sources = Sources,
+			force = opts.forceRefresh == true,
+		})
+
+		if ok and pathOrReason then
+			bundledState = {
+				ok = true,
+				path = pathOrReason,
+				existing = meta and meta.existing or false,
+				bytes = meta and meta.bytes or nil,
+				cue = spec.cue,
+			}
+		else
+			bundledState = {
+				ok = false,
+				reason = tostring(pathOrReason),
+				cue = spec.cue,
+			}
+		end
+		return bundledState
+	end
+
 	-- Scan the import folder. Cached; call refreshSources() after changing files.
 	local function scanUser()
 		if scanCache then return scanCache end
 		ensureDirs()
+		fetchBundled()
 		local entries = Sources.scan({ fs = fs, env = env, dirs = importDirs })
 		local map, rejected = Sources.index(entries)
 		scanCache = { entries = entries, map = map, rejected = rejected }
@@ -197,10 +245,26 @@ function M.createLoader(opts)
 	function loader.refreshSources()
 		scanCache = nil
 		hintMap = nil
+		bundledState = nil
 		for id in pairs(uris) do
 			loader.invalidate(id)
 		end
 		return scanUser()
+	end
+
+	-- What happened to the bundled recording (downloaded / already there / why not).
+	function loader.bundled()
+		return fetchBundled()
+	end
+
+	-- Force a re-download of the bundled recording.
+	function loader.refetchBundled()
+		bundledState = nil
+		scanCache = nil
+		opts.forceRefresh = true
+		local result = fetchBundled()
+		opts.forceRefresh = false
+		return result
 	end
 
 	function loader.sources()
@@ -219,6 +283,7 @@ function M.createLoader(opts)
 		return {
 			rows = rows,
 			importDir = importDirs[1],
+			bundled = fetchBundled(),
 			imported = #scan.map,
 			rejected = scan.rejected,
 			unmatched = (function()

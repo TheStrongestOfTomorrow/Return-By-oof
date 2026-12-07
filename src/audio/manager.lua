@@ -12,6 +12,7 @@
 -- degrades to "our version" instead of silence.
 local AssetCache = require("src.audio.assetcache")
 local Cues = require("src.audio.cues")
+local Library = require("src.audio.library")
 
 local M = {}
 
@@ -60,7 +61,10 @@ function M.create(opts)
 	local function applyVolume(sound, cueId)
 		local info = Cues.INFO[cueId] or {}
 		local bus = info.loop and musicVolume or sfxVolume
-		local v = masterVolume * bus
+		-- A quiet recording needs makeup gain; it describes the moment, not the
+		-- file, so the multiplier applies whatever the source turns out to be.
+		local gain = Library.adjustFor(cueId).gain or 1
+		local v = masterVolume * bus * gain
 		if math.clamp then
 			sound.Volume = math.clamp(v, 0, 10)
 		else
@@ -222,7 +226,9 @@ function M.create(opts)
 		if not sound then return nil end
 		applyVolume(sound, cueId)
 		sound.Looped = false
+
 		pcall(function() sound.TimePosition = 0 end)
+
 		if playOpts.volume then
 			local info = Cues.INFO[cueId] or {}
 			local bus = info.loop and musicVolume or sfxVolume
@@ -231,6 +237,7 @@ function M.create(opts)
 		local origin = cache.origin(cueId)
 		attach(sound, cueId, origin or "synth")
 		playSound(sound, cueId)
+		manager.seekPastSilence(sound, cueId)
 		stats.played = stats.played + 1
 		if events then
 			events:emit("soundPlayed", {
@@ -238,6 +245,36 @@ function M.create(opts)
 			})
 		end
 		return sound
+	end
+
+	-- Recordings can open with silence; the bundled cue has 0.85 s of it. A
+	-- seek is only honoured once the Sound has loaded, so this runs after play
+	-- and retries on the Loaded signal when one is available.
+	function manager.seekPastSilence(sound, cueId)
+		local startAt = Library.adjustFor(cueId).startAt
+		if not startAt or startAt <= 0 or not sound then return false end
+
+		local function seek()
+			local ok = pcall(function()
+				if (sound.TimeLength or 0) > startAt then
+					sound.TimePosition = startAt
+				end
+			end)
+			return ok
+		end
+
+		if seek() then
+			-- Also re-apply once Loaded fires: TimeLength is 0 before that, and
+			-- some executors report the seek as successful anyway.
+			pcall(function()
+				local conn = sound.Loaded:Connect(function()
+					seek()
+					pcall(function() conn:Disconnect() end)
+				end)
+			end)
+			return true
+		end
+		return false
 	end
 
 	-- Start (or reuse) a looping bed.
