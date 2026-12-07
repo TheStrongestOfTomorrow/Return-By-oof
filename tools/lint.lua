@@ -108,9 +108,20 @@ end
 -- Collected method definitions: "Class:name"
 local methodDefs = {}
 local files = {}
+-- Generated data modules (base64 audio) are build output, not source: skip them
+-- rather than linting a 40 kB string literal as if it were code.
+local SKIP_DIRS = { "src/audio/data/" }
+
+local function generated(path)
+	for i = 1, #SKIP_DIRS do
+		if path:find(SKIP_DIRS[i], 1, true) then return true end
+	end
+	return false
+end
+
 for _, root in ipairs(ROOTS) do
 	for _, path in ipairs(listLuaFiles(root)) do
-		files[#files + 1] = path
+		if not generated(path) then files[#files + 1] = path end
 	end
 end
 

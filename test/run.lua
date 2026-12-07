@@ -997,7 +997,128 @@ do
 end
 
 -- =====================================================================
-print("\n=== 16. Bundled dist/return-by-death.lua ===")
+print("\n=== 16. The baked fallback: base64 -> writefile -> playable OGG ===")
+do
+	local Base64 = require("src.audio.base64")
+	local Baked = require("src.audio.baked")
+
+	-- Pure-Lua base64 must round-trip, because not every executor has its own.
+	local samples = { "", "a", "ab", "abc", "abcd", "hello world",
+		"\0\1\2\3\255\254\253\252", string.rep("xyz", 100) }
+	local allGood = true
+	for _, sample in ipairs(samples) do
+		local encoded = Base64.encode(sample)
+		local decoded = Base64.decode(encoded)
+		if decoded ~= sample then allGood = false end
+	end
+	check("base64 round-trips every length", allGood)
+
+	-- Known vectors, so a silent corruption cannot pass.
+	checkEq("base64 of 'hello'", Base64.encode("hello"), "aGVsbG8=")
+	checkEq("base64 of 'any carnal pleasure.'",
+		Base64.encode("any carnal pleasure."), "YW55IGNhcm5hbCBwbGVhc3VyZS4=")
+
+	-- Decoding tolerates whitespace (the payload is wrapped at 80 columns).
+	checkEq("whitespace is ignored", Base64.decode("aGVs\nbG8="), "hello")
+	check("a bad character is reported",
+		select(1, Base64.decode("aGV*sbG8=")) == nil)
+
+	-- Container verification: a truncated payload must not reach the disk.
+	check("Ogg is recognised", Base64.verify("OggS" .. string.rep("\0", 20), "ogg") == true)
+	check("a non-Ogg body is rejected", Base64.verify("RIFFxxxx", "ogg") == false)
+	check("a short body is rejected", Base64.verify("Og", "ogg") == false)
+
+	-- The generated module itself.
+	check("the baked payload is wired for return_by_death", Baked.has("return_by_death") == true)
+	local payload = Baked.payload("return_by_death")
+	check("the payload declares its format", payload and payload.format == "ogg")
+	check("the payload declares its size", payload and payload.bytes > 1000)
+	check("describe() reads the header",
+		tostring(Baked.describe("return_by_death")):find("baked ogg") ~= nil,
+		tostring(Baked.describe("return_by_death")))
+
+	local bytes, info = Baked.decode("return_by_death")
+	check("the payload decodes", bytes ~= nil, tostring(info and info.error))
+	check("it decodes to the declared size", bytes and #bytes == payload.bytes)
+	check("it is a real Ogg stream", bytes and bytes:sub(1, 4) == "OggS")
+	check("an unknown cue has no payload", Baked.has("ui_tick") == false)
+
+	-- Materialising it, and not rewriting on the second call.
+	local files, folders = {}, {}
+	_G.isfile = function(p) return files[p] ~= nil end
+	_G.writefile = function(p, d) files[p] = d end
+	_G.readfile = function(p) return files[p] end
+	_G.makefolder = function(p) folders[p] = true end
+	_G.isfolder = function(p) return folders[p] == true end
+	_G.getcustomasset = function(p) return "rbxasset://" .. p end
+	-- sources.scan enumerates through listfiles. Without it the import folder
+	-- looks empty and the baked copy would win for the wrong reason.
+	_G.listfiles = function(p)
+		local out = {}
+		local prefix = tostring(p):gsub("/+$", "") .. "/"
+		for path in pairs(files) do
+			if path:sub(1, #prefix) == prefix then out[#out + 1] = path end
+		end
+		table.sort(out)
+		return out
+	end
+
+	local path, writeInfo = Baked.materialise("return_by_death", {
+		dir = "return-by-death/audio/import",
+	})
+	check("it materialises to disk", path ~= nil, tostring(path))
+	checkEq("under a name that matches no alias", path,
+		"return-by-death/audio/import/rbd_fallback_audio.ogg")
+	check("the right bytes were written", files[path] and #files[path] == payload.bytes)
+	check("the fallback name is invisible to the importer",
+		require("src.audio.sources").matchCue("rbd_fallback_audio.ogg") == nil)
+
+	local _, again = Baked.materialise("return_by_death", { dir = "return-by-death/audio/import" })
+	check("a second call reuses the file", again and again.existing == true)
+
+	-- The whole fallback chain: HttpGet unavailable, so baked is used.
+	_G.game = nil
+	local AC = require("src.audio.assetcache")
+	local loader = AC.createLoader({
+		env = _G, sync = true,
+		importDirs = { "return-by-death/audio/import" },
+		fetchBundled = true,
+	})
+	local bundled = loader.bundled()
+	check("the fallback engages when HttpGet is missing", bundled.ok == true)
+	checkEq("and reports itself as baked", bundled.source, "baked")
+	check("it resolves as the cue", loader.resolve("return_by_death") == "user")
+
+	-- scan() validates through an explicit fs wrapper. Fs.detect needs both
+	-- writefile and readfile to pick the executor backend; with only half it
+	-- silently falls back to memory and the folder looks empty.
+	local Fs = require("src.storage.fs")
+	local testFs = Fs.create({ env = _G })
+	check("the test filesystem is the fake executor", testFs.backend == "executor",
+		tostring(testFs.backend))
+
+	-- And a user's own file still beats it. The fixture must be a *valid* file:
+	-- anything under sources.MIN_BYTES is correctly rejected as truncated, which
+	-- would let the baked copy win for the wrong reason.
+	files["return-by-death/audio/import/call_of_the_witch.mp3"] = "ID3\4\0\0\0\0\0\0"
+		.. string.rep("\0", 600)
+	local loader2 = AC.createLoader({
+		env = _G, sync = true, fs = testFs,
+		importDirs = { "return-by-death/audio/import" },
+		fetchBundled = true,
+	})
+	local _, detail = loader2.resolve("return_by_death")
+	checkEq("the user's file outranks the baked copy", detail,
+		"return-by-death/audio/import/call_of_the_witch.mp3")
+
+	for _, name in ipairs({ "isfile", "writefile", "readfile", "makefolder",
+		"isfolder", "getcustomasset", "game", "listfiles" }) do
+		_G[name] = nil
+	end
+end
+
+-- =====================================================================
+print("\n=== 17. Bundled dist/return-by-death.lua ===")
 do
 	local fh = io.open("dist/return-by-death.lua", "rb")
 	if not fh then

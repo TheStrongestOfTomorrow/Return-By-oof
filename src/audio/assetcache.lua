@@ -141,7 +141,8 @@ function M.createLoader(opts)
 		end
 
 		local spec = Library.BUNDLED
-		local ok, pathOrReason, meta = pcall(Fetch.ensureBundledCue, {
+		-- pcall prepends its own status: this is (called, ok, path, meta).
+		local called, downloaded, pathOrReason, meta = pcall(Fetch.ensureBundledCue, {
 			spec = spec,
 			dir = importDirs[1],
 			env = env,
@@ -150,18 +151,51 @@ function M.createLoader(opts)
 			force = opts.forceRefresh == true,
 		})
 
-		if ok and pathOrReason then
+		if called and downloaded and pathOrReason then
 			bundledState = {
 				ok = true,
+				source = "http",
 				path = pathOrReason,
 				existing = meta and meta.existing or false,
 				bytes = meta and meta.bytes or nil,
 				cue = spec.cue,
 			}
+			return bundledState
+		end
+
+		-- HttpGet is gone: no connection, a filtered host, or an executor that
+		-- refuses it. The cue is baked into this bundle as base64, so write it
+		-- out instead. This is the whole point of shipping the bytes.
+		local httpReason = tostring(pathOrReason)
+		local okBaked, Baked = pcall(require, "src.audio.baked")
+		if not okBaked or not Baked then
+			bundledState = { ok = false, reason = httpReason .. "; baked module unavailable", cue = spec.cue }
+			return bundledState
+		end
+
+		local bakedPath, bakedInfo = Baked.materialise(spec.cue, {
+			env = env,
+			dir = importDirs[1],
+		})
+
+		if bakedPath then
+			-- Contents changed: drop any scan taken before the file existed.
+			scanCache = nil
+			bundledState = {
+				ok = true,
+				source = "baked",
+				path = bakedPath,
+				existing = bakedInfo and bakedInfo.existing or false,
+				bytes = bakedInfo and bakedInfo.bytes or nil,
+				decoder = bakedInfo and bakedInfo.decoder or nil,
+				cue = spec.cue,
+				httpReason = httpReason,
+			}
 		else
 			bundledState = {
 				ok = false,
-				reason = tostring(pathOrReason),
+				reason = httpReason .. "; baked fallback failed: "
+					.. tostring(bakedInfo and bakedInfo.error),
 				cue = spec.cue,
 			}
 		end
@@ -190,8 +224,18 @@ function M.createLoader(opts)
 	local function userEntry(id)
 		local hints = scanHints()
 		if hints[id] and hints[id].valid then return hints[id] end
+
+		-- The user's own uploaded file always wins.
 		local scan = scanUser()
-		return scan.map[id]
+		if scan.map[id] then return scan.map[id] end
+
+		-- Only if nothing of theirs matched, use the baked fallback.
+		local state = bundledState
+		if state and state.ok and state.source == "baked"
+			and state.cue == id and state.path then
+			return { path = state.path, valid = true, cue = id, baked = true }
+		end
+		return nil
 	end
 
 	-- ---------------------------------------------------------------- synth
