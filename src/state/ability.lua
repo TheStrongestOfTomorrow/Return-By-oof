@@ -75,7 +75,9 @@ function M.create(session)
 		return {
 			"Client-side only: no server scripts, no DataStores, no replication.",
 			"Rewinds the session model (vitals, entities, flags, clock) - not the real game world.",
-			"Sound is generated locally and served through getcustomasset.",
+			"The Return by Death cue is a bundled recording, streamed once into "
+				.. "the import folder and served through getcustomasset; the other "
+				.. "twelve cues are generated locally.",
 			"Other players are unaffected; they never share your save point.",
 		}
 	end

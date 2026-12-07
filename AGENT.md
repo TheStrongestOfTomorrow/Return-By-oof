@@ -18,40 +18,57 @@ and pays for it. It is *not* a chess engine and has no server component.
 
 Three things are unusual and must be preserved:
 
-1. **The soundtrack is synthesised, not sampled** (`src/audio/synth.lua` +
-   `src/audio/cues.lua`). Named audio assets for Re:Zero were privatised by
-   Roblox on 2022-03-22 (all third-party audio > 6 s). The build generates PCM,
-   writes a WAV, and resolves it through `getcustomasset` — the same pipeline
-   `chess-rblx` uses for piece PNGs.
-2. **The soundtrack can be the user's own file.** `src/audio/sources.lua` scans
+1. **Twelve of the thirteen cues are synthesised** (`src/audio/synth.lua` +
+   `src/audio/cues.lua`). Named audio *asset IDs* for Re:Zero were privatised by
+   Roblox on 2022-03-22 (all third-party audio > 6 s), which is why nothing here
+   references an `rbxassetid://` for music. The build generates PCM, writes a
+   WAV, and resolves it through `getcustomasset` — the same pipeline
+   `chess-rblx` uses for piece PNGs. The thirteenth cue is the real recording;
+   see rule 2.
+2. **The Return by Death cue is the real recording, and it takes priority.**
+   `re-zero-return-by-death (1).mp3` is committed at the repo root.
+   `getcustomasset` cannot read a URL, so `src/audio/fetch.lua` streams it into
+   `<workspace>/return-by-death/audio/import/call_of_the_witch.mp3` on first
+   run and `sources.lua` resolves it as a user file. Resolution order is
+   `override > user file > bundled recording > synth`. Do not "simplify" this by
+   dropping the recording in favour of the synthesised cue, and do not loosen
+   the fetch policy (https only, host allowlist, audio extensions only, no
+   traversal, size cap, magic-byte check before write, never overwrite a file
+   the user supplied).
+
+3. **The soundtrack can be the user's own file.** `src/audio/sources.lua` scans
    the workspace import folder and validates real audio (magic bytes, size, WAV
    header) before `getcustomasset` is pointed at it. Resolution order is
    `override > user file > synth`, and playback is verified at runtime with an
    automatic fall back to the synthesised cue. Do not remove the fallback: it is
    the only thing guaranteed to work with no internet and no upload.
-3. **The loop is a state machine with a rewindable clock**
+4. **The loop is a state machine with a rewindable clock**
    (`src/loop/engine.lua`), not a reload. A checkpoint is a verbatim snapshot of
    the client world model.
-4. **The loop moves the real character.** `src/loop/anchor.lua` listens to
+5. **The loop moves the real character.** `src/loop/anchor.lua` listens to
    `Humanoid.Died`, captures `HumanoidRootPart.CFrame` at the moment of death,
    and restores it on rewind with a +0.5 stud nudge and a health refill. This is
    the one thing the popular free scripts get right and a pure simulation does
    not: an ability that never moves you is not the ability. It is client-side
    and best-effort (a server can correct the position); say so, never claim
    otherwise.
-5. **The save point advances on its own.** `src/loop/autosave.lua` appends a
+6. **The save point advances on its own.** `src/loop/autosave.lua` appends a
    position every interval, refuses to save when you have not moved (`minMove`),
    and caps history. Canon: Subaru does not choose his save point. Three rapid
    deaths roll it back one slot (`Engine:noteRapidDeath`) — that is the escape
    from a death loop, and it must keep working.
-6. **The taboo is a classifier, not a keyword grep.** `src/state/taboo.lua`
+7. **The taboo is a classifier, not a keyword grep.** `src/state/taboo.lua`
    scores death vocabulary + revival vocabulary + word distance, plus repeat
    phrasing ("I keep dying") and the ability's name. Confidence tiers drive the
    reaction duration. `src/state/chat.lua` hooks
    `TextChatService.OnIncomingMessage` and censors **your own** messages only —
    never other players', never on the server. `censor()` must return innocent
    text byte-for-byte; there is a test for it.
-7. **Client-only.** No `RemoteEvent`, no DataStore, no `HttpService`. State is
+8. **Client-only.** No `RemoteEvent`, no DataStore, no server script. The one
+   outbound HTTP call is `game:HttpGet` for the bundled recording in rule 2, run
+   by the client and restricted to an https allowlist; the game's `HttpService`
+   is never touched, nothing about the player is sent anywhere, and there is no
+   telemetry. State is
    the executor filesystem or memory.
 
 ---
@@ -68,6 +85,8 @@ Three things are unusual and must be preserved:
 | `src/core/class.lua` | Tiny OO (single inheritance, mixins). |
 | `src/audio/synth.lua` | PCM synth: polyBLEP oscillators, parallel formant biquads, one-pole LP, envelope, delay, Schroeder reverb, reverse swell, soft clip, 16-bit PCM + WAV, `loopify`, `chunk`. |
 | `src/audio/cues.lua` | The cue definitions. `return_by_death` is the signature sting. Every layer is notes + DSP. |
+| `src/audio/library.lua` | The real cue: URL, measured `startAt` (0.83 s), makeup gain (2.6×). |
+| `src/audio/fetch.lua` | Streams the recording into the import folder. https only, host allowlist, magic-byte check, never overwrites a user file. |
 | `src/audio/sources.lua` | Finds user-supplied audio: alias matching, container sniffing (mp3/ogg/wav/flac/m4a), truncation + WAV header validation, numbered fallbacks. |
 | `src/audio/assetcache.lua` | Resolution chain `override > user file > synth`; writes synthesised WAVs, points `getcustomasset` at user files verbatim. |
 | `src/audio/manager.lua` | `SoundService` playback (`PlayLocalSound`), loop beds, engine event bindings, mute/volume. |

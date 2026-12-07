@@ -175,6 +175,10 @@ M.DEFAULTS = {
 		--
 		-- Drop files named after the cue (or one of its aliases) into:
 		importDirs = { "return-by-death/audio/import" },
+		-- On first run, stream the bundled recording from the repository into
+		-- the import folder. getcustomasset cannot read a URL, so the file has
+		-- to exist locally first; after that it is just another user file.
+		fetchBundled = true,
 		--
 		-- Recognised names (case/spaces/punctuation ignored):
 		--   call_of_the_witch.mp3   return_by_death.ogg   rbd.wav

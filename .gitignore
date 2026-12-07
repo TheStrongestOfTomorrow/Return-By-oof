@@ -8,3 +8,6 @@ tmp/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Stray python packages (never part of the build)
+*.whl

@@ -147,6 +147,19 @@ function M.matchCue(file)
 		return index[stripped], "alias-suffix"
 	end
 
+	-- Substring fallback: "re-zero-return-by-death", "my_rbd_recording",
+	-- "1768callofthewitch_edit". Only distinctive aliases (7+ chars) are
+	-- considered, and the longest wins, so "sting" cannot hijack "heartcrush".
+	local bestCue, bestLen = nil, 0
+	for alias, cueId in pairs(index) do
+		if #alias >= 7 and #alias > bestLen and norm:find(alias, 1, true) then
+			bestCue, bestLen = cueId, #alias
+		end
+	end
+	if bestCue then
+		return bestCue, "alias-substring"
+	end
+
 	-- Plain numbers: 1.mp3 .. N.mp3 map to the cue list order.
 	local number = tonumber(norm)
 	if number and number >= 1 and number <= #Cues.CUES then

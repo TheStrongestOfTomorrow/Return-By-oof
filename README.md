@@ -54,7 +54,38 @@ idle ──die()──► dying ──(hold ~2s)──► rewinding ──► re
 
 In *Re:Zero* the cue that lands on Return by Death is
 **"Call of the Witch" (魔女の呼び声, Majo no Yobigoe)** by Kenichiro Suehiro,
-S1 OST track 15. Its anatomy, and what this repository rebuilds:
+S1 OST track 15.
+
+### The real recording ships with this repository
+
+`re-zero-return-by-death (1).mp3` at the repo root is the actual cue
+(2.717 s, 44.1 kHz stereo, MPEG-1 Layer III). It is not optional and it is not
+a stand-in for the synthesised cue — it takes priority over it.
+
+`getcustomasset` cannot read a URL, so on first run
+`src/audio/fetch.lua` streams the file into
+`return-by-death/audio/import/call_of_the_witch.mp3` and `sources.lua` picks it
+up like any file you dropped in yourself. Resolution is
+`override > your file > bundled recording > synth`. After the first run it is
+cached and never re-downloaded.
+
+Two things were measured from the file rather than guessed, and both are in
+`src/audio/library.lua`:
+
+| Measured | Value | What the code does |
+| :--- | :--- | :--- |
+| Leading silence | **0.849 s** before the first sample | seeks to `0.83 s` after `Loaded` fires |
+| Peak / crest factor | ~0.17 peak, crest ~17 | makeup gain **2.6×** on the cue's bus |
+| Content span | 0.850 s → 2.220 s (~1.37 s) | nothing; it is short, so nothing loops |
+
+The fetch is restricted on purpose: **https only**, an allowlist of
+`raw.githubusercontent.com` and the other GitHub hosts, audio extensions only,
+no path traversal, a size cap, and the body is validated with magic bytes
+before it is written. It never overwrites a file you supplied.
+
+The remaining twelve cues — heartbeat, miasma, checkpoint, the UI ticks — are
+still generated from code, because there is no recording of them to ship.
+Their anatomy, and what this repository rebuilds:
 
 | Element of the real cue | How it is rebuilt here |
 | :--- | :--- |
@@ -176,6 +207,8 @@ Return-By-oof/
 │   ├── audio/
 │   │   ├── synth.lua             # Pure-Luau synth: oscillators, formants, reverb, WAV
 │   │   ├── cues.lua              # The cue definitions (notes + DSP), incl. the sting
+│   │   ├── library.lua          # The real recording: url, measured trim, gain
+│   │   ├── fetch.lua            # https-only download into the import folder
 │   │   ├── sources.lua           # Finds/validates YOUR mp3s (alias + magic bytes)
 │   │   ├── assetcache.lua        # user file > override > synth -> SoundId
 │   │   └── manager.lua           # SoundService playback, loops, engine bindings
@@ -239,7 +272,7 @@ Return-By-oof/
 
 ```bash
 luajit tools/lint.lua            # portability + client-only rules
-luajit test/run.lua              # 225 checks: synth, loop, anchor, taboo, autosave, vfx, bundle
+luajit test/run.lua              # 251 checks: synth, loop, anchor, taboo, autosave, vfx, bundle
 luajit tools/bundle.lua          # -> dist/return-by-death.lua
 luajit tools/bundle.lua --check  # verify dist/ is in sync (used by PR CI)
 luajit tools/preview_sfx.lua     # listen to the soundtrack

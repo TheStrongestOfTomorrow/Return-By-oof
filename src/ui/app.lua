@@ -310,6 +310,41 @@ function M.mount(session, opts)
 			end,
 		})
 		addCommand({
+			id = "bundled-recording", label = "Show Bundled Recording Status", category = "Audio",
+			keywords = "recording mp3 fetch bundled download import call of the witch",
+			run = function()
+				local loader = session.audio and session.audio.cache
+				if not loader or not loader.bundled then return "Audio cache unavailable." end
+				local info = loader.bundled()
+				if info.ok then
+					print(string.format(
+						"[RBD] recording %s -> %s (%d bytes)%s",
+						info.cue, tostring(info.path), info.bytes or 0,
+						info.existing and " (already on disk)" or " (downloaded just now)"
+					))
+				else
+					print("[RBD] recording not fetched: " .. tostring(info.reason))
+					print("[RBD] drop an mp3 at " .. tostring(session.config.audio.importDirs and
+						session.config.audio.importDirs[1] or "return-by-death/audio/import"))
+				end
+				return info
+			end,
+		})
+
+		addCommand({
+			id = "refetch-recording", label = "Re-download the Bundled Recording", category = "Audio",
+			keywords = "fetch redownload recording mp3 refresh",
+			run = function()
+				local loader = session.audio and session.audio.cache
+				if not loader or not loader.refetchBundled then return "Audio cache unavailable." end
+				local info = loader.refetchBundled()
+				loader.refreshSources()
+				print("[RBD] refetch: " .. (info.ok and "ok" or tostring(info.reason)))
+				return info
+			end,
+		})
+
+		addCommand({
 			id = "save-points", label = "Show Save Points (autosave history)", category = "Loop",
 			keywords = "autosave checkpoint history save position",
 			run = function()
