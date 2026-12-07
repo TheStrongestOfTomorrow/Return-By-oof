@@ -43,9 +43,71 @@ M.DEFAULTS = {
 		tabooKeywords = { "return by death", "return by deth", "rbd" },
 	},
 
+	-- Real-character anchoring (what the popular scripts actually do) -------
+	anchor = {
+		-- Put the real HumanoidRootPart back at the death spot on rewind.
+		enabled = true,
+		-- Vertical nudge (studs) so you do not respawn inside the floor.
+		offset = 0.5,
+		-- Refill health after restoring position.
+		refill = true,
+		-- Force LoadCharacter() on rewind (executor-dependent, may be ignored).
+		forceRespawn = false,
+		-- Also record every death position so you can review them.
+		keepHistory = true,
+	},
+
+	-- Autosave: the save point moves forward without asking you -------------
+	autosave = {
+		enabled = true,
+		interval = 30,     -- seconds between automatic save points
+		maxHistory = 10,   -- how many old save points to keep
+		minMove = 5,       -- studs you must move before it is worth saving
+	},
+
+	-- The Witch's grip, on screen -------------------------------------------
+	vfx = {
+		enabled = true,
+		warp = {
+			blurSize = 18,
+			fadeInDuration = 0.6,
+			fadeOutDuration = 0.4,
+			tintColor = nil, -- set from the theme at boot when nil
+			brightness = -0.1,
+			saturation = -0.25,
+			yawAmplitude = 2,
+			yawFrequency = 4,
+			rollAmplitude = 6,
+			rollFrequency = 6,
+			noiseScale = 8,
+			noiseAmplitude = 0.15,
+		},
+	},
+
+	-- Chat: the taboo listens, and cuts you off mid-sentence ----------------
+	chat = {
+		enabled = true,
+		cooldown = 5,
+		censor = true,
+		-- The reaction duration per confidence tier (canon: certain = harder).
+		durations = { high = 3.0, medium = 2.5, low = 2.0 },
+	},
+
+	-- Death-loop rescue ------------------------------------------------------
+	deathLoop = {
+		enabled = true,
+		rapidDeathThreshold = 8,   -- dying faster than this counts as rapid
+		rapidDeathsToTrigger = 3,  -- this many rapid deaths = a loop
+		rollbackAmount = 1,        -- save points to step back
+		resetCooldown = 30,        -- seconds before the counter relaxes
+	},
+
 	-- The ability itself ----------------------------------------------------
 	ability = {
 		enabled = true,
+		-- Death is lethal for the client for this long before the rewind: it is
+		-- what makes the loop feel like dying rather than teleporting.
+		lethalOnDeath = true,
 		-- Who can trigger the loop back.
 		trigger = "death", -- "death" | "deathAndManual" | "manual"
 		-- A ghost death does nothing to the world.

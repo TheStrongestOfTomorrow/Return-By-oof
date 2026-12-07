@@ -95,6 +95,11 @@ local function boot(explicit)
 		end)
 	end
 
+	-- Live mode: hook the real character so dying actually loops.
+	if ctx.live ~= false and ctx.headless ~= true then
+		pcall(session.armLive)
+	end
+
 	-- ---------------------------------------------------------------- GUI
 	local app = nil
 	if ctx.headless ~= true and isRobloxClient() then
@@ -124,6 +129,14 @@ local function boot(explicit)
 	}
 
 	-- ---------------------------------------------------------- public API
+	function sdk.ArmLive()
+		return session.armLive()
+	end
+
+	function sdk.IsLive()
+		return session.isLive()
+	end
+
 	function sdk.Die(cause, opts)
 		return session.die(cause, opts)
 	end
@@ -154,6 +167,55 @@ local function boot(explicit)
 
 	function sdk.SavePoint(label)
 		return session.engine:createCheckpoint({ label = label })
+	end
+
+	-- Autosave positions (distinct from sdk.SavePoint, which snapshots a loop).
+	function sdk.SavePointAt()
+		return session.engine.autosave and session.engine.autosave:current()
+	end
+
+	function sdk.SavePoints()
+		local autosave = session.engine.autosave
+		if not autosave then return {}, 0 end
+		return autosave.history, autosave.index
+	end
+
+	function sdk.RollbackSave(amount)
+		local autosave = session.engine.autosave
+		if not autosave then return false end
+		return autosave:rollback(amount or 1)
+	end
+
+	-- The Witch's grip, exposed so a host can drive it deliberately.
+	function sdk.Warp(opts)
+		return session.vfx and session.vfx:warp(opts) or false
+	end
+
+	function sdk.Calm()
+		return session.vfx and session.vfx:calm() or false
+	end
+
+	-- Classify a line without sending it: useful for hosts and for testing.
+	function sdk.CheckTaboo(text)
+		local triggered, confidence, info = session.taboo.classify(text)
+		return {
+			triggered = triggered,
+			confidence = confidence,
+			censored = triggered and session.taboo.censor(text) or text,
+			distance = info and info.distance or nil,
+		}
+	end
+
+	function sdk.ChatStats()
+		return session.chat and session.chat:stats() or nil
+	end
+
+	function sdk.CaptureAnchor()
+		return session.engine.anchor and session.engine.anchor:capture()
+	end
+
+	function sdk.RestoreAnchor(data)
+		return session.engine.anchor and session.engine.anchor:restore(data)
 	end
 
 	function sdk.SetPlace(place)

@@ -43,6 +43,8 @@ function Ledger:append(entry)
 		trauma = entry.trauma or 0,
 		will = entry.will or 0,
 		ghost = entry.ghost == true,
+		-- Where the real character was when it died (src/loop/anchor.lua).
+		anchor = entry.anchor,
 		meta = entry.meta,
 	}
 	-- Signature: same death, same place, same iteration time bucket.
@@ -165,6 +167,7 @@ function Ledger:toTable()
 			trauma = e.trauma,
 			will = e.will,
 			ghost = e.ghost,
+			anchor = e.anchor,
 			repeatCount = e.repeatCount,
 			signature = e.signature,
 		}

@@ -31,6 +31,10 @@ Press **Ctrl+K** for the command palette, **F2** to hide the HUD.
 | **Memory** | Only Subaru remembers | `src/loop/ledger.lua` keeps every death the world forgot |
 | **Taboo** | Saying it out loud gets his heart crushed | `sdk.Say("return by death")` → `heart_crush` cue + a death |
 | **The cost** | It destroys him a little every time | `will` drains per death, `trauma` stacks, breakdown at low will |
+| **The body** | He wakes up where he left off | `src/loop/anchor.lua` moves your **real** `HumanoidRootPart` back |
+| **The save point** | He never chooses where it is | `src/loop/autosave.lua` advances it on a timer, without asking |
+| **The gasp** | The hand closes before the sentence ends | `src/state/chat.lua` censors your own chat, `I died and came back` → `I—` |
+| **The grip** | Blur, tilt, the world dims | `src/ui/vfx.lua` — blur + colour correction + camera drift, all client-side |
 | **The sound** | "Call of the Witch" | synthesised from code, see below |
 
 A death is a *state machine*, not a `loadstring` refresh:
@@ -187,6 +191,8 @@ Return-By-oof/
 │   │   └── class.lua             # Tiny OO
 │   ├── loop/
 │   │   ├── engine.lua            # The ability: die -> rewind -> respawn
+│   │   ├── anchor.lua            # Moves your REAL character (Humanoid.Died)
+│   │   ├── autosave.lua          # The save point advances on a timer
 │   │   ├── clock.lua             # Rewindable world clock
 │   │   ├── checkpoint.lua        # Save points + snapshots
 │   │   ├── world.lua             # The client-side model that gets rewound
@@ -195,6 +201,8 @@ Return-By-oof/
 │   ├── net/local.lua             # Same-device shared loop state (writefile)
 │   ├── state/
 │   │   ├── session.lua           # Owns engine + audio + vault + event bus
+│   │   ├── taboo.lua             # Confession classifier + mid-sentence censor
+│   │   ├── chat.lua              # TextChatService hook (your messages only)
 │   │   └── ability.lua           # The rules: taboo, save point, limits
 │   ├── storage/
 │   │   ├── fs.lua                # Executor filesystem wrapper (memory fallback)
@@ -203,6 +211,7 @@ Return-By-oof/
 │   │   ├── app.lua               # Workbench mount + tick loop
 │   │   ├── hud.lua               # Loop / will / trauma HUD
 │   │   ├── palette.lua           # Ctrl+K fuzzy command palette
+│   │   ├── vfx.lua               # Blur, colour correction, camera drift
 │   │   └── widgets.lua           # Reusable GUI builders + death vignette
 │   └── util/signal.lua           # Observable values for the UI
 ├── ui-lib/window.lua             # Draggable/resizable ScreenGui window
@@ -230,7 +239,7 @@ Return-By-oof/
 
 ```bash
 luajit tools/lint.lua            # portability + client-only rules
-luajit test/run.lua              # 91 checks: synth, WAV, loop, ledger, SDK, bundle
+luajit test/run.lua              # 225 checks: synth, loop, anchor, taboo, autosave, vfx, bundle
 luajit tools/bundle.lua          # -> dist/return-by-death.lua
 luajit tools/bundle.lua --check  # verify dist/ is in sync (used by PR CI)
 luajit tools/preview_sfx.lua     # listen to the soundtrack
@@ -260,23 +269,63 @@ sdk.Stats()                                       -- per-type death counts
 sdk.ExportLedger()                                -- canonical JSON
 sdk.PlayCue("return_by_death")
 sdk.SetTheme("witch_red"); sdk.SetPreset("canon")
+
+-- The real character
+sdk.ArmLive()                                     -- watch Humanoid.Died
+sdk.CaptureAnchor(); sdk.RestoreAnchor()          -- read / move the body
+sdk.SavePointAt(); sdk.SavePoints()               -- autosave positions
+sdk.RollbackSave(1)                               -- escape a death loop
+
+-- The taboo
+sdk.CheckTaboo("I died and came back")            -- { triggered, confidence, censored }
+sdk.ChatStats()                                   -- seen / blocked / armed
+
+-- The grip
+sdk.Warp({ blurSize = 24 }); sdk.Calm()
+
 sdk.Unload()
 ```
 
 Events: `sdk.engine.events:on("died" | "rewound" | "respawned" | "breakdown" |
-"checkpointCreated" | "reset", fn)`.
+"checkpointCreated" | "reset" | "autosave" | "deathLoop", fn)`, and on the
+session bus: `"tabooHeard" | "tabooWarning" | "tabooDeath" | "chatArmed" |
+"liveArmed"`.
 
 ---
 
 ## What this can and cannot do
 
-**It can:** rewind a client-side model (vitals, entities, flags, the clock),
-track every death across sessions, detect repeat deaths, drive audio and UI,
-persist a ledger, and run with no server at all.
+**It can:** move your **real character** back to the save point on death
+(`src/loop/anchor.lua`, listening to `Humanoid.Died`), advance that save point on
+its own, rewind a client-side model (vitals, entities, flags, the clock), track
+every death across sessions, detect repeat deaths, rescue you from a death loop
+by stepping the save point back, blur and tilt the screen while you are dead,
+censor your own chat when you try to explain, drive audio and UI, persist a
+ledger, and run with no server at all.
 
-**It cannot:** revive your real Roblox character, undo server-replicated state,
-affect other players, or hurt anyone. Those need server scripts, and this build
-ships none. `sdk.ability.limits()` says so in-game.
+**It cannot:** undo server-replicated state, guarantee the position sticks
+(a client cannot outvote the server — most games allow it, some correct it),
+affect other players, or hurt anyone. Your chat is censored *in your own client
+only*, and only for what **you** type: the curse is yours, and nobody else's
+messages are touched. Nothing is ever sent to a server. `sdk.ability.limits()`
+says so in-game.
+
+### Compared with the popular "Return By Death" scripts
+
+The well-known free versions (`ScriptBlox`, `Rscripts`) are a single CFrame and
+a button: save your position, `LoadCharacter()`, put you back. That is the core
+mechanic, and it is the reason this build now does it too — an earlier version
+of this project simulated the loop beautifully and moved nothing, which is a
+worse failure than a small script that only moves you.
+
+What is added here on top of the teleport: the save point advances by itself,
+three rapid deaths step it back so you can escape a loop, the screen warps
+while you are dead, the death is remembered across sessions with a will and
+trauma model, chat confession is intercepted and cut mid-sentence, and there is
+an actual sound. What is *not* claimed: those scripts are battle-tested on live
+executors with tens of thousands of users, and this one has only ever run under
+a stubbed Roblox environment in CI. Treat the anchoring as the same trick they
+use, and the rest as the part they do not attempt.
 
 Audio is generated, not sampled — "Call of the Witch" is a copyrighted work by
 Kenichiro Suehiro; this is an *evocation* built from the documented structure of

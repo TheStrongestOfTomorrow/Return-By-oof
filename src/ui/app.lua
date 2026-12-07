@@ -309,6 +309,68 @@ function M.mount(session, opts)
 				return s
 			end,
 		})
+		addCommand({
+			id = "save-points", label = "Show Save Points (autosave history)", category = "Loop",
+			keywords = "autosave checkpoint history save position",
+			run = function()
+				local autosave = session.engine.autosave
+				if not autosave then return "Autosave is disabled." end
+				local index, total = autosave:info()
+				local lines = { "[RBD] " .. autosave:describe() }
+				for i = 1, total do
+					local pos = autosave.history[i]
+					local marker = i == index and " <- current" or ""
+					lines[#lines + 1] = string.format(
+						"  %d. (%.1f, %.1f, %.1f)%s", i,
+						pos.x or 0, pos.y or 0, pos.z or 0, marker
+					)
+				end
+				print(table.concat(lines, "\n"))
+				return lines
+			end,
+		})
+
+		addCommand({
+			id = "rollback-save", label = "Step Back One Save Point", category = "Loop",
+			keywords = "rollback rewind save point escape death loop",
+			run = function()
+				local autosave = session.engine.autosave
+				if not autosave then return false end
+				local ok = autosave:rollback(1)
+				if ok then
+					print("[RBD] stepped back to save point " .. autosave:label())
+				else
+					print("[RBD] already at the earliest save point.")
+				end
+				return ok
+			end,
+		})
+
+		addCommand({
+			id = "witch-grip", label = "Trigger the Witch's Grip (screen effect)", category = "View",
+			keywords = "vfx blur effect warp screen witch",
+			run = function()
+				if not session.vfx then return "VFX is disabled." end
+				session.vfx:warp({})
+				return session.vfx:describe()
+			end,
+		})
+
+		addCommand({
+			id = "chat-stats", label = "Show Taboo / Chat Statistics", category = "Ability",
+			keywords = "taboo chat censor blocked messages",
+			run = function()
+				local stats = session.chat and session.chat:stats() or nil
+				if not stats then return "The chat hook is disabled." end
+				print(string.format(
+					"[RBD] chat: %d seen, %d blocked, %d skipped, hook %s (%s)",
+					stats.seen, stats.blocked, stats.skipped,
+					tostring(stats.armed), tostring(stats.mode)
+				))
+				return stats
+			end,
+		})
+
 		for _, id in ipairs(Cues.CUES) do
 			addCommand({
 				id = "play-cue-" .. id, label = "Play cue: " .. id, category = "Audio",

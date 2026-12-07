@@ -20,6 +20,8 @@ local Ledger = require("src.loop.ledger")
 local Trauma = require("src.loop.trauma")
 local Checkpoint = require("src.loop.checkpoint")
 local World = require("src.loop.world")
+local AnchorModule = require("src.loop.anchor")
+local AutosaveModule = require("src.loop.autosave")
 local Deaths = require("src.config.deaths")
 local Defaults = require("src.config.defaults")
 local Events = require("src.core.events")
@@ -68,6 +70,23 @@ function M.new(opts)
 		mood = Signal.new(1, { label = "mood" }),
 	}
 
+	-- Real-character anchor (no-ops off-platform / headless).
+	self.anchor = AnchorModule.create({ enabled = config.anchor and config.anchor.enabled })
+
+	-- Autosave: the save point advances on a timer, not by your choice.
+	local autoConfig = config.autosave or {}
+	self.autosave = AutosaveModule.create({
+		enabled = autoConfig.enabled,
+		interval = autoConfig.interval,
+		maxHistory = autoConfig.maxHistory,
+		minMove = autoConfig.minMove,
+	})
+
+	-- Death-loop bookkeeping (see Engine:noteRapidDeath).
+	self.rapidDeaths = 0
+	self.lastRapidDeathAt = nil
+	self.loopRollbacks = 0
+
 	if config.checkpoint and config.checkpoint.autoCreate then
 		self:createCheckpoint({ label = "First loop" })
 	end
@@ -100,7 +119,13 @@ end
 -- ----------------------------------------------------------------------
 function Engine:createCheckpoint(opts)
 	opts = opts or {}
-	local cp = self.checkpoints:save(self.world:snapshot(), {
+	local snapshot = self.world:snapshot()
+	-- The anchor is part of what you wake up to.
+	if self.anchor then
+		local captured = self.anchor:capture()
+		if captured then snapshot.anchor = captured end
+	end
+	local cp = self.checkpoints:save(snapshot, {
 		label = opts.label,
 		worldTime = self.clock:now(),
 		iteration = self.clock.iteration,
@@ -145,6 +170,14 @@ function Engine:die(cause, opts)
 
 	local outcome = self.trauma:onDeath(severity, self.clock.iteration)
 
+	-- Capture where the real character actually is. Falling back to the
+	-- simulation only when there is no character to read.
+	local anchorWhere = self.anchor and self.anchor:capture() or nil
+
+	-- Canon: the save point can advance because you died somewhere new.
+	if anchorWhere and self.autosave then
+		self.autosave:record(anchorWhere, { reason = "died here" })
+	end
 	local placeBefore = self.world.place
 	local row = self.ledger:append({
 		iteration = self.clock.iteration,
@@ -154,6 +187,7 @@ function Engine:die(cause, opts)
 		cause = opts.cause or cause or "",
 		place = placeBefore,
 		severity = severity,
+		anchor = anchorWhere,
 		trauma = self.trauma.trauma,
 		will = self.trauma.will,
 		ghost = self.trauma:isGhost(severity) and self.config.ability.ghostDeaths == true,
@@ -174,6 +208,8 @@ function Engine:die(cause, opts)
 		traumaGain = outcome.traumaGain,
 		brokeDown = outcome.brokeDown,
 		place = placeBefore,
+		anchor = anchorWhere,
+		deathPosition = anchorWhere,
 		wasHereBefore = self.ledger:wasHereBefore(def.id, placeBefore),
 		mood = self.trauma:mood(),
 	}
@@ -217,6 +253,25 @@ function Engine:rewind(deathId)
 	self:setState("rewinding")
 	self.world:restore(snapshot)
 	self.world:advanceIteration(1)
+
+	-- Put the real character back at the anchor. This is the mechanic the
+	-- ScriptBlox/Rscripts versions implement, and it is why the loop is felt.
+	local anchorRestored = false
+	-- Where the body should go: the save point the autosave has advanced to
+	-- takes precedence over the checkpoint's original anchor, because that is
+	-- what a save point advancing means.
+	local targetAnchor = (self.autosave and self.autosave:current())
+		or snapshot.anchor
+		or (cp.snapshot and cp.snapshot.anchor)
+	if self.anchor and self.config.anchor and self.config.anchor.enabled ~= false then
+		anchorRestored = self.anchor:restore(targetAnchor, {
+			offset = self.config.anchor.offset,
+			refill = self.config.anchor.refill,
+		})
+		if self.config.anchor.forceRespawn then
+			self.anchor:forceRespawn()
+		end
+	end
 	-- clock:rewind snaps world time back and bumps the iteration counter.
 	local worldTime = self.clock:rewind(cp.worldTime)
 	self.trauma:onLoop()
@@ -234,6 +289,7 @@ function Engine:rewind(deathId)
 		trauma = self.trauma.trauma,
 		will = self.trauma.will,
 		mood = self.trauma:mood(),
+		anchorRestored = anchorRestored,
 	}
 	self.events:emit("rewound", payload)
 	self:setState("respawned")
@@ -288,9 +344,70 @@ function Engine:clearTimers()
 end
 
 -- Call every frame/tick. Returns the number of timers fired.
+-- Rapid-death detection. Three deaths inside the threshold is not bad luck, it
+-- is a loop: the save point is somewhere you cannot survive. Stepping the
+-- save point back is the only way out, and it is a real mechanic in canon -
+-- Subaru has to go further back to find the branch that lives.
+function Engine:noteRapidDeath(now)
+	if not (self.config.deathLoop and self.config.deathLoop.enabled) then return false end
+	local cfg = self.config.deathLoop
+	now = now or self.clock:now()
+
+	if self.lastRapidDeathAt and (now - self.lastRapidDeathAt) > cfg.resetCooldown then
+		self.rapidDeaths = 0
+	end
+
+	local since = self.lastDeathAt and (now - self.lastDeathAt) or nil
+	self.lastDeathAt = now
+
+	if since and since <= cfg.rapidDeathThreshold then
+		self.rapidDeaths = self.rapidDeaths + 1
+		self.lastRapidDeathAt = now
+
+		if self.rapidDeaths >= cfg.rapidDeathsToTrigger then
+			local rolled = self.autosave and self.autosave:rollback(cfg.rollbackAmount)
+			if rolled then
+				self.loopRollbacks = self.loopRollbacks + 1
+				self.events:emit("deathLoop", {
+					rapidDeaths = self.rapidDeaths,
+					savePoint = self.autosave:label(),
+					rollbacks = self.loopRollbacks,
+				})
+				-- Do not re-trigger immediately after a rescue.
+				self.rapidDeaths = math.floor(cfg.rapidDeathsToTrigger / 2)
+				return true
+			end
+			self.rapidDeaths = 0
+		end
+	else
+		self.rapidDeaths = math.max(0, self.rapidDeaths - 1)
+	end
+
+	return false
+end
+
 function Engine:tick(dt)
 	dt = dt or 0
 	self.clock:tick(dt)
+
+	-- The save point advances by itself, sampling the real body. Captured
+	-- once per tick: sampling inside the callback would take two snapshots.
+	-- Off-platform there is no body, so fall back to the simulated position,
+	-- which keeps the mechanic exercisable (and testable) headlessly.
+	if self.autosave and self.state == "idle" then
+		local sampled = self.anchor and self.anchor:capture() or nil
+		if not sampled then
+			local flags = self.world.flags or {}
+			sampled = { x = flags.px or 0, y = flags.py or 0, z = flags.pz or 0 }
+		end
+		local saved = self.autosave:tick(dt, function() return sampled end)
+		if saved then
+			self.events:emit("autosave", {
+				savePoint = self.autosave:label(),
+				position = sampled,
+			})
+		end
+	end
 	if self.state == "idle" then
 		self.trauma:recover(dt)
 		self:publishMeters()
@@ -331,6 +448,12 @@ function Engine:status()
 		loops = self.stats.loops,
 		breakdown = self.trauma.breakdown,
 		checkpoint = self.checkpoints:active() and self.checkpoints:active().id or nil,
+		anchor = self.anchor and self.anchor:describe() or nil,
+		autosave = self.autosave and self.autosave:describe() or nil,
+		savePoint = self.autosave and self.autosave:label() or nil,
+		rapidDeaths = self.rapidDeaths or 0,
+		loopRollbacks = self.loopRollbacks or 0,
+		anchorAvailable = self.anchor and self.anchor.available or false,
 	}
 end
 
@@ -344,6 +467,7 @@ end
 
 function Engine:destroy()
 	self:clearTimers()
+	if self.anchor then pcall(function() self.anchor:destroy() end) end
 	self.events:clear()
 	for _, sig in pairs(self.signals) do
 		if type(sig.clear) == "function" then sig:clear() end
