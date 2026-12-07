@@ -1,30 +1,35 @@
 --!optimize 2
 -- src/audio/assetcache.lua
--- Renders cues to WAV on disk and hands back getcustomasset() URIs.
+-- Resolves a cue id -> a SoundId the client can actually play.
 --
--- WHY THIS EXISTS (read this before "improving" it):
+-- THREE SOURCES, in priority order (see src/audio/sources.lua):
 --
---   1. Roblox made all third-party audio longer than 6 seconds private on
---      2022-03-22. A hardcoded rbxassetid:// pointing at somebody's Re:Zero rip
---      simply does not play in your experience, and silently returns nothing.
---   2. Return by Death must work with no server and no upload step, so the
---      sound has to be produced locally. src/audio/synth + src/audio/cues do
---      that; this module is the bridge to the client.
+--   1. an explicit override            config.audio.overrides[cue] = "rbxassetid://..."
+--   2. a user-supplied audio file       <workspace>/return-by-death/audio/import/*.mp3
+--   3. the synthesised cue              src/audio/cues.lua -> WAV in the cache
 --
--- The pipeline is the one chess-rblx uses for piece images:
+-- Why source 2 matters: executors ship getcustomasset(), which accepts ANY file
+-- already sitting in the workspace folder - mp3, ogg, flac, m4a, wav. So a user
+-- who has the real "Call of the Witch" can drop it in and get the actual track
+-- instead of our evocation. Nothing is uploaded and nothing is fetched: we just
+-- hand getcustomasset the path they created.
 --
---   makefolder(cacheDir)
---     -> isfile(path) ? getcustomasset(path) : (HttpGet wav | synth wav)
---        -> writefile(path, bytes)
---        -> getcustomasset(path) -> SoundId
+-- Why source 3 still exists: Roblox privatised all third-party audio longer than
+-- 6 s on 2022-03-22, so a hardcoded rbxassetid of somebody's rip plays nothing.
+-- The synthesised fallback is always available, needs no internet, and is what
+-- makes the project work out of the box.
 --
--- Each cue gets its own file plus a small .json sidecar so a warm cache never
--- re-synthesises anything. Rendering happens off the main thread where possible.
+-- Every resolved cue is *verified* once playback starts: if Roblox rejects the
+-- file (bad container, truncated download, unsupported codec) we hear about it
+-- via Sound.Loaded/Ended and fall back to the synthesised version automatically.
 local Synth = require("src.audio.synth")
+local Sources = require("src.audio.sources")
+local Cues = require("src.audio.cues")
 
 local M = {}
 
 M.DEFAULT_DIR = "return-by-death/audio"
+M.SOURCES = { "user", "override", "synth" }
 
 local function lookupGlobal(name, env)
 	if type(env) == "table" and env[name] ~= nil then return env[name] end
@@ -50,6 +55,7 @@ function M.createLoader(opts)
 	opts = opts or {}
 	local env = opts.env
 	local cacheDir = (opts.cacheDir or M.DEFAULT_DIR):gsub("/+$", "")
+	local importDirs = opts.importDirs or { cacheDir .. "/import" }
 	local forceRefresh = opts.forceRefresh == true
 	local disabled = opts.disabled == true
 
@@ -67,24 +73,32 @@ function M.createLoader(opts)
 		and type(isfile) == "function"
 		and type(makefolder) == "function"
 
-	local uris = {}
-	local meta = {}
+	-- FS wrapper used for import scanning + validation.
+	local Fs = require("src.storage.fs")
+	local fs = opts.fs or Fs.create({ env = env })
+
+	local uris = {}          -- cue id -> SoundId (for Sound.SoundId)
+	local uriPaths = {}      -- cue id -> local path (for getcustomasset() calls)
+	local origins = {}       -- cue id -> "user" | "override" | "synth"
 	local pending = {}
 	local folderReady = false
-	local stats = { synthesized = 0, cached = 0, failed = 0, bytes = 0 }
+	local scanCache = nil
+	local stats = { synthesized = 0, cached = 0, userFiles = 0, failed = 0, bytes = 0, rejected = 0 }
 
 	local function ensureDirs()
 		if folderReady or not supported then return end
-		local acc = {}
-		for part in cacheDir:gmatch("[^/]+") do
-			acc[#acc + 1] = part
-			local path = table.concat(acc, "/")
-			local exists = false
-			if type(isfolder) == "function" then
-				local ok, res = pcall(isfolder, path)
-				exists = ok and res == true
+		for _, dir in ipairs({ cacheDir, importDirs[1] }) do
+			local acc = {}
+			for part in tostring(dir):gmatch("[^/]+") do
+				acc[#acc + 1] = part
+				local path = table.concat(acc, "/")
+				local exists = false
+				if type(isfolder) == "function" then
+					local ok, res = pcall(isfolder, path)
+					exists = ok and res == true
+				end
+				if not exists then pcall(makefolder, path) end
 			end
-			if not exists then pcall(makefolder, path) end
 		end
 		folderReady = true
 	end
@@ -106,39 +120,118 @@ function M.createLoader(opts)
 		return nil
 	end
 
-	-- Build one cue from code and persist it. Returns uri or nil.
-	local function synthesize(id, info)
-		local Cues = require("src.audio.cues")
-		if not Cues.exists(id) then return nil, "unknown cue" end
+	-- ---------------------------------------------------------------- user files
+	-- Scan the import folder. Cached; call refreshSources() after changing files.
+	local function scanUser()
+		if scanCache then return scanCache end
 		ensureDirs()
-		local buf = Cues.build(id)
-		if not buf then return nil, "render failed" end
+		local entries = Sources.scan({ fs = fs, env = env, dirs = importDirs })
+		local map, rejected = Sources.index(entries)
+		scanCache = { entries = entries, map = map, rejected = rejected }
+		return scanCache
+	end
+
+	-- Explicit per-cue paths from config.audio.files = { return_by_death = "..." }
+	local hintMap = nil
+	local function scanHints()
+		if hintMap then return hintMap end
+		hintMap = Sources.fromHints(opts.files, fs)
+		return hintMap
+	end
+
+	local function userEntry(id)
+		local hints = scanHints()
+		if hints[id] and hints[id].valid then return hints[id] end
+		local scan = scanUser()
+		return scan.map[id]
+	end
+
+	-- ---------------------------------------------------------------- synth
+	local function synthesize(id)
+		ensureDirs()
+		local buf, buildErr = Cues.build(id)
+		if not buf then return nil, buildErr or "render failed" end
 		local wav = Synth.toWav(buf, opts.sampleRate or Synth.SAMPLE_RATE)
 		local ok, writeErr = pcall(writefile, cuePath(id), wav)
-		if not ok then
-			return nil, "writefile failed: " .. tostring(writeErr)
-		end
+		if not ok then return nil, "writefile failed: " .. tostring(writeErr) end
 		stats.synthesized = stats.synthesized + 1
 		stats.bytes = stats.bytes + #wav
-		-- Sidecar metadata: duration + loop flag, so a warm cache is instant.
-		local sidecar = Synth and string.format(
-			'{"cue":"%s","sampleRate":%d,"samples":%d,"loop":%s}',
-			id, opts.sampleRate or Synth.SAMPLE_RATE, #buf, tostring((info and info.loop) == true)
-		) or nil
-		if sidecar then pcall(writefile, metaPath(id), sidecar) end
-		return uriFor(cuePath(id))
+		local info = Cues.INFO[id] or {}
+		pcall(writefile, metaPath(id), string.format(
+			'{"cue":"%s","source":"synth","sampleRate":%d,"samples":%d,"loop":%s}',
+			id, opts.sampleRate or Synth.SAMPLE_RATE, #buf, tostring(info.loop == true)
+		))
+		local uri = uriFor(cuePath(id))
+		if uri then uriPaths[id] = cuePath(id) end
+		return uri
 	end
 
 	local loader = {
 		supported = supported,
 		cacheDir = cacheDir,
+		importDir = importDirs[1],
 		uris = uris,
 	}
 
 	function loader.stats() return stats end
 	function loader.isReady(id) return uris[id] ~= nil end
+	function loader.origin(id) return origins[id] end
+	function loader.uriPath(id) return uriPaths[id] end
 
-	-- Load a cue, using the disk cache when possible. Non-blocking by default.
+	-- Which source would serve this cue right now?
+	function loader.resolve(id)
+		local ov = (opts.overrides or {})[id]
+		if ov then return "override", ov end
+		local entry = userEntry(id)
+		if entry then return "user", entry.path end
+		return "synth", cuePath(id)
+	end
+
+	-- Drop a resolved cue so it re-resolves from scratch (after a failed play).
+	function loader.invalidate(id)
+		uris[id] = nil
+		uriPaths[id] = nil
+		origins[id] = nil
+	end
+
+	function loader.refreshSources()
+		scanCache = nil
+		hintMap = nil
+		for id in pairs(uris) do
+			loader.invalidate(id)
+		end
+		return scanUser()
+	end
+
+	function loader.sources()
+		local scan = scanUser()
+		local rows = {}
+		for _, id in ipairs(Cues.CUES) do
+			local origin, detail = loader.resolve(id)
+			rows[#rows + 1] = {
+				cue = id,
+				origin = origin,
+				detail = detail,
+				ready = uris[id] ~= nil,
+				soundId = uris[id],
+			}
+		end
+		return {
+			rows = rows,
+			importDir = importDirs[1],
+			imported = #scan.map,
+			rejected = scan.rejected,
+			unmatched = (function()
+				local list = {}
+				for i = 1, #scan.entries do
+					if not scan.entries[i].cue then list[#list + 1] = scan.entries[i] end
+				end
+				return list
+			end)(),
+		}
+	end
+
+	-- ---------------------------------------------------------------- load
 	function loader.load(id, callback)
 		if uris[id] then
 			if callback then pcall(callback, uris[id], id) end
@@ -151,24 +244,46 @@ function M.createLoader(opts)
 
 		pending[id] = true
 		local function run()
-			local path = cuePath(id)
+			local origin, detail = loader.resolve(id)
 			local uri
-			if not forceRefresh and fileExists(path) then
-				uri = uriFor(path)
-				if uri then stats.cached = stats.cached + 1 end
+
+			if origin == "override" then
+				uri = detail
+				uriPaths[id] = nil
+			elseif origin == "user" then
+				ensureDirs()
+				uri = uriFor(detail)
+				if uri then
+					uriPaths[id] = detail
+					stats.userFiles = stats.userFiles + 1
+				end
+				-- Fall through to synth if the local file could not be wrapped.
+				if not uri and opts.noFallback ~= true then
+					origin = "synth"
+				end
 			end
-			if not uri then
-				local Cues = require("src.audio.cues")
-				local info = Cues.INFO[id]
-				uri = synthesize(id, info)
+
+			if not uri and origin == "synth" then
+				if not forceRefresh and fileExists(cuePath(id)) then
+					uri = uriFor(cuePath(id))
+					if uri then
+						uriPaths[id] = cuePath(id)
+						stats.cached = stats.cached + 1
+					end
+				end
+				if not uri then
+					uri = synthesize(id)
+				end
 			end
+
 			pending[id] = nil
 			if uri then
 				uris[id] = uri
+				origins[id] = origin
 			else
 				stats.failed = stats.failed + 1
 			end
-			if callback then pcall(callback, uri, id) end
+			if callback then pcall(callback, uri, id, origin) end
 			return uri
 		end
 
@@ -179,7 +294,7 @@ function M.createLoader(opts)
 		return nil
 	end
 
-	-- Preload the eager set; `done` fires once the whole batch has resolved.
+	-- Preload a set of cues; `done` fires once the batch resolves.
 	function loader.warm(ids, done)
 		ids = ids or {}
 		local remaining = #ids
@@ -188,13 +303,9 @@ function M.createLoader(opts)
 			return true
 		end
 		for i = 1, #ids do
-			loader.load(ids[i], function(uri, id)
+			loader.load(ids[i], function()
 				remaining = remaining - 1
-				if remaining <= 0 and done then
-					pcall(done, uris, stats)
-				end
-				_ = uri
-				_ = id
+				if remaining <= 0 and done then pcall(done, uris, stats) end
 			end)
 		end
 		return true
@@ -204,13 +315,23 @@ function M.createLoader(opts)
 		return uris[id]
 	end
 
-	-- Wipe the generated cache (useful when the cue definitions change).
+	-- Wipe generated WAVs (not the user's import folder - never delete their files).
 	function loader.clear()
-		for id in pairs(uris) do
-			uris[id] = nil
-		end
-		for _, id in ipairs(opts.known or {}) do
-			pcall(writefile, cuePath(id), "")
+		for id in pairs(uris) do loader.invalidate(id) end
+		local list = lookupGlobal("listfiles", env)
+		if type(list) == "function" then
+			local ok, files = pcall(list, cacheDir)
+			if ok and type(files) == "table" then
+				local delfile = lookupGlobal("delfile", env)
+				if type(delfile) == "function" then
+					for i = 1, #files do
+						local f = files[i]
+						if f:match("%.wav$") or f:match("%.json$") then
+							pcall(delfile, f)
+						end
+					end
+				end
+			end
 		end
 	end
 

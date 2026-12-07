@@ -107,6 +107,62 @@ luajit tools/preview_sfx.lua     # -> sfx/*.wav
 
 ---
 
+## Bring your own audio (mp3, ogg, flac, m4a, wav)
+
+Executors ship `getcustomasset()`, which accepts **any file that already exists
+in your workspace** — not just WAV. So if you have the actual track, you use the
+actual track. Nothing is uploaded and nothing is fetched; the file is read from
+your disk.
+
+**Drop it in and name it after the cue:**
+
+```
+return-by-death/audio/import/
+├── call_of_the_witch.mp3     -> return_by_death
+├── heart_crush.flac          -> heart_crush
+├── death_sting.mp3           -> death
+├── rewind.ogg                -> time_rewind
+└── 1.mp3 … 13.mp3            -> cue table order
+```
+
+Names are matched case-, space- and punctuation-insensitively, with aliases per
+cue (`call_of_the_witch`, `majonoyobigoe`, `rbd`, `return_by_death`, `sting`…).
+Supported: **mp3, ogg, wav, flac, m4a, aac, opus, wma, mp4**.
+
+**Or point at an absolute path:**
+
+```lua
+config.audio.files = {
+    return_by_death = "C:/Users/you/Music/call_of_the_witch.mp3",
+}
+-- or an asset you own:
+config.audio.overrides = { return_by_death = "rbxassetid://YOUR_ID" }
+```
+
+In-game: **Ctrl+K** → *Show Audio Sources*, *Rescan Import Folder*, *Preflight-Play
+Every Audio Cue*, *Show Import Folder Path*.
+
+### Resolution order
+
+| Priority | Source | Notes |
+| ---: | :--- | :--- |
+| 1 | `config.audio.overrides[cue]` | an asset *you own*. Third-party ones are private since 2022. |
+| 2 | file in `importDirs` / `config.audio.files` | your mp3/ogg/flac — read straight from disk |
+| 3 | synthesised cue | always works, no internet, no upload |
+
+### It verifies instead of assuming
+
+A file can exist, sniff as a valid MP3, and still be rejected by Roblox (bad
+codec, odd sample rate, truncated download). Extension is never trusted — magic
+bytes are checked, sizes are checked, and WAV headers are checked against the
+real file length. Then, at play time, the manager watches `Sound.Loaded` /
+`TimeLength` and if the source never loads it **logs it, drops that source for
+that cue, and replays the synthesised version** — you get our sound, never silence.
+
+`audioFallback` is emitted on the event bus so your own code can react.
+
+---
+
 ## Repository structure
 
 ```text
@@ -116,7 +172,8 @@ Return-By-oof/
 │   ├── audio/
 │   │   ├── synth.lua             # Pure-Luau synth: oscillators, formants, reverb, WAV
 │   │   ├── cues.lua              # The cue definitions (notes + DSP), incl. the sting
-│   │   ├── assetcache.lua        # getcustomasset + writefile cache -> SoundId
+│   │   ├── sources.lua           # Finds/validates YOUR mp3s (alias + magic bytes)
+│   │   ├── assetcache.lua        # user file > override > synth -> SoundId
 │   │   └── manager.lua           # SoundService playback, loops, engine bindings
 │   ├── config/
 │   │   ├── defaults.lua          # Every tunable, documented

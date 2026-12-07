@@ -18,6 +18,9 @@ local Deaths = require("src.config.deaths")
 local Presets = require("mods.presets")
 local Palette = require("src.ui.palette")
 local Boot = require("init")
+local Sources = require("src.audio.sources")
+local AssetCache = require("src.audio.assetcache")
+local Fs = require("src.storage.fs")
 
 local passed, failed = 0, 0
 local t0 = os.clock()
@@ -362,7 +365,126 @@ do
 end
 
 -- =====================================================================
-print("\n=== 9. Bundled dist/return-by-death.lua ===")
+print("\n=== 9. User audio files (mp3/ogg/wav via getcustomasset) ===")
+do
+	-- 9.1 Filename -> cue matching
+	checkEq("match: call_of_the_witch.mp3", Sources.matchCue("call_of_the_witch.mp3"), "return_by_death")
+	checkEq("match: Call of the Witch.MP3", Sources.matchCue("Call of the Witch.MP3"), "return_by_death")
+	checkEq("match: return-by-death.ogg", Sources.matchCue("return-by-death.ogg"), "return_by_death")
+	checkEq("match: RBD.wav", Sources.matchCue("RBD.wav"), "return_by_death")
+	checkEq("match: majonoyobigoe.flac", Sources.matchCue("majonoyobigoe.flac"), "return_by_death")
+	checkEq("match: heart_crush.m4a", Sources.matchCue("heart_crush.m4a"), "heart_crush")
+	checkEq("match: death_sting.mp3", Sources.matchCue("death_sting.mp3"), "death")
+	checkEq("match: rewind.mp3", Sources.matchCue("rewind.mp3"), "time_rewind")
+	checkEq("match: 3.mp3 is third cue", Sources.matchCue("3.mp3"), "heart_crush")
+	checkEq("match: return_by_death_2.mp3",
+		Sources.matchCue("return_by_death_2.mp3"), "return_by_death")
+	check("match: a png is not audio", Sources.matchCue("picture.png") == nil)
+	check("match: gibberish is unmatched", Sources.matchCue("asdfqwer.mp3") == nil)
+
+	-- 9.2 Container sniffing without trusting extensions
+	local function filled(n, byte)
+		return string.rep(string.char(byte), n)
+	end
+	local wavMagic = "RIFF" .. filled(4, 0) .. "WAVE" .. filled(8, 0)
+	checkEq("sniff: wav", Sources.sniff(wavMagic), "wav")
+	checkEq("sniff: ogg", Sources.sniff("OggS" .. filled(12, 0)), "ogg")
+	checkEq("sniff: flac", Sources.sniff("fLaC" .. filled(12, 0)), "flac")
+	checkEq("sniff: mp3 (ID3)", Sources.sniff("ID3" .. filled(13, 0)), "mp3")
+	checkEq("sniff: mp3 (frame sync)", Sources.sniff(string.char(0xFF, 0xFB) .. filled(14, 0)), "mp3")
+	checkEq("sniff: m4a", Sources.sniff(filled(4, 0) .. "ftypM4A " .. filled(4, 0)), "m4a")
+	check("sniff: junk is nil", Sources.sniff("hello world this is text") == nil)
+
+	-- 9.3 Scan + validate against an in-memory filesystem
+	local fs = Fs.create({})
+	local ghost = fs
+	-- a plausible mp3 body
+	local mp3Body = "ID3" .. filled(600, 7)
+	-- a truncated one (smaller than the 512-byte floor)
+	local tinyBody = "ID3" .. filled(40, 3)
+	-- a wav whose header lies about its data length
+	local badWav = "RIFF" .. filled(4, 0) .. "WAVE" .. filled(28, 0)
+		.. "data" .. string.char(0xFF, 0xFF, 0xFF, 0x00) .. filled(200, 0)
+	local goodWav = Synth.toWav(Cues.build("ui_tick"), 22050)
+
+	fs.write("return-by-death/audio/import/call_of_the_witch.mp3", mp3Body)
+	fs.write("return-by-death/audio/import/heart_crush.mp3", tinyBody)
+	fs.write("return-by-death/audio/import/death.ogg", "OggS" .. filled(900, 1))
+	fs.write("return-by-death/audio/import/bogus_name.mp3", mp3Body)
+	fs.write("return-by-death/audio/import/checkpoint.wav", goodWav)
+	fs.write("return-by-death/audio/import/loop_reset.wav", badWav)
+
+	local entries = Sources.scan({ fs = ghost, dirs = { "return-by-death/audio/import" } })
+	check("scan finds every audio file", #entries == 6, tostring(#entries))
+
+	local map, rejected = Sources.index(entries)
+	check("scan maps call_of_the_witch -> return_by_death",
+		map.return_by_death ~= nil and map.return_by_death.valid == true)
+	check("scan maps death.ogg", map.death ~= nil and map.death.format == "ogg")
+	check("scan maps a valid wav checkpoint",
+		map.checkpoint ~= nil and map.checkpoint.format == "wav")
+	check("truncated mp3 is rejected",
+		map.heart_crush == nil)
+	local rejectedNames = {}
+	for i = 1, #rejected do rejectedNames[rejected[i].file] = rejected[i].reason end
+	check("truncated file reports a reason",
+		rejectedNames["heart_crush.mp3"] ~= nil, tostring(rejectedNames["heart_crush.mp3"]))
+	check("lying wav header is rejected", map.loop_reset == nil,
+		tostring(rejectedNames["loop_reset.wav"]))
+	checkEq("unmatched names stay unmatched", map.bogus_name, nil)
+
+	-- 9.4 Explicit hints beat folder scanning
+	local hints = Sources.fromHints(
+		{ return_by_death = "return-by-death/audio/import/death.ogg" }, ghost)
+	check("hint resolves", hints.return_by_death ~= nil and hints.return_by_death.valid)
+	check("hint maps to the hinted cue, not the filename",
+		hints.return_by_death.cue == "return_by_death")
+
+	-- 9.5 Cache source priority: user file > override > synth
+	local function fakeGetCustomAsset(path)
+		return "rbxasset://" .. path
+	end
+	local function fakeWritefile() return true end
+	local cache = AssetCache.createLoader({
+		sync = true,
+		fs = ghost,
+		env = {
+			getcustomasset = fakeGetCustomAsset,
+			writefile = fakeWritefile,
+			isfile = function(p) return ghost.exists(p) end,
+			makefolder = function() return true end,
+			isfolder = function() return true end,
+			listfiles = function(dir) return ghost.list(dir) end,
+		},
+		importDirs = { "return-by-death/audio/import" },
+		overrides = { ui_confirm = "rbxassetid://424242" },
+	})
+	check("cache reports supported", cache.supported == true)
+	local origin = cache.resolve("return_by_death")
+	checkEq("user file wins for return_by_death", origin, "user")
+	checkEq("override wins for ui_confirm", (cache.resolve("ui_confirm")), "override")
+	local synthOrigin, synthDetail = cache.resolve("miasma")
+	checkEq("fallback is synth for untouched cues", synthOrigin, "synth")
+	check("synth path points into the cache dir",
+		tostring(synthDetail):find("return%-by%-death/audio/miasma%.wav") ~= nil, tostring(synthDetail))
+
+	local uri = cache.load("return_by_death")
+	check("user file resolves to a custom asset uri",
+		type(uri) == "string" and uri:find("import", 1, true) ~= nil, tostring(uri))
+	checkEq("loaded source recorded as user", cache.origin("return_by_death"), "user")
+
+	local report = cache.sources()
+	check("source report lists every cue", #report.rows == #Cues.CUES)
+	local userRows, rejectedCount = 0, #report.rejected
+	for _, row in ipairs(report.rows) do
+		if row.origin == "user" then userRows = userRows + 1 end
+	end
+	check("report counts user files", userRows >= 3, tostring(userRows))
+	check("report surfaces rejected files", rejectedCount >= 2, tostring(rejectedCount))
+end
+
+-- =====================================================================
+print("\n=== 10. Bundled dist/return-by-death.lua ===")
 do
 	local fh = io.open("dist/return-by-death.lua", "rb")
 	if not fh then

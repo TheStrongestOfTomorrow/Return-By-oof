@@ -220,6 +220,66 @@ function M.mount(session, opts)
 			end,
 		})
 		addCommand({
+			id = "audio-sources", label = "Show Audio Sources (user file / synth)", category = "Audio",
+			keywords = "audio source mp3 ogg import where from which",
+			run = function()
+				local report = session.audio.sources()
+				print("[RBD] audio source report - import folder: " .. tostring(report.importDir))
+				for _, row in ipairs(report.rows) do
+					print(string.format("  %-16s %-9s %s%s",
+						row.cue, row.origin,
+						tostring(row.detail or ""),
+						row.failed and "  [FAILED -> synth]" or ""))
+				end
+				if #report.rejected > 0 then
+					print("[RBD] rejected files:")
+					for _, e in ipairs(report.rejected) do
+						print(string.format("  %-28s %s", e.file, tostring(e.reason)))
+					end
+				end
+				if #report.unmatched > 0 then
+					print("[RBD] unrecognised filenames (rename to a cue id):")
+					for _, e in ipairs(report.unmatched) do
+						print("  " .. e.file)
+					end
+				end
+				return report
+			end,
+		})
+		addCommand({
+			id = "audio-rescan", label = "Rescan Import Folder for My Audio", category = "Audio",
+			keywords = "rescan refresh import reload mp3 my audio",
+			run = function()
+				local scan = session.audio.refreshSources()
+				local count = 0
+				for _ in pairs(scan.map) do count = count + 1 end
+				session.audio.warm(function() end)
+				return string.format("%d user file(s) matched", count)
+			end,
+		})
+		addCommand({
+			id = "audio-preflight", label = "Preflight-Play Every Audio Cue", category = "Audio",
+			keywords = "preflight verify test audio check load",
+			run = function()
+				local report = session.audio.sources()
+				for _, row in ipairs(report.rows) do
+					session.audio.preflight(row.cue)
+				end
+				return "preflighting " .. #report.rows .. " cues"
+			end,
+		})
+		addCommand({
+			id = "audio-open-folder", label = "Show Import Folder Path", category = "Audio",
+			keywords = "folder path where put mp3 drop",
+			run = function()
+				local dir = session.audio.cache.importDir
+				print("[RBD] drop audio files in: " .. tostring(dir))
+				print("[RBD] recognised names: call_of_the_witch.mp3, return_by_death.ogg,")
+				print("[RBD]                   heart_crush.flac, death_sting.mp3, 1.mp3 .. 13.mp3")
+				return dir
+			end,
+		})
+		addCommand({
 			id = "play-sting", label = "Play Return by Death Sting", category = "Audio",
 			keywords = "sound test play cue sting",
 			run = function() return session.audio.play("return_by_death") ~= nil end,

@@ -121,6 +121,25 @@ function M.create(opts)
 		return memory[path]
 	end
 
+	-- First `count` bytes of a file. Uses readfile() when that is all the
+	-- executor offers (some lack dedicated ranged reads).
+	function fs.readHead(name, count)
+		count = count or 16
+		local body = fs.read(name)
+		if type(body) ~= "string" then return nil end
+		return body:sub(1, count)
+	end
+
+	function fs.size(name)
+		local st = lookupGlobal("getfilesize", env)
+		if type(st) == "function" then
+			local ok, n = pcall(st, resolve(name))
+			if ok and type(n) == "number" then return n end
+		end
+		local body = fs.read(name)
+		return type(body) == "string" and #body or 0
+	end
+
 	function fs.exists(name)
 		local path = resolve(name)
 		if backend == "executor" or backend == "executor_ro" then
@@ -155,21 +174,26 @@ function M.create(opts)
 
 	function fs.list(dir)
 		local out = {}
-		if backend == "executor" ~= true and type(fns.listfiles) ~= "function" then
-			local prefix = resolve(dir or "")
-			for path in pairs(memory) do
-				if prefix == "" or path:sub(1, #prefix) == prefix then
-					out[#out + 1] = path
-				end
-			end
-			return out
-		end
-		if type(fns.listfiles) == "function" then
+		-- Executor filesystem first when available.
+		if (backend == "executor" or backend == "executor_ro")
+			and type(fns.listfiles) == "function" then
 			local ok, files = pcall(fns.listfiles, resolve(dir or ""))
 			if ok and type(files) == "table" then
 				for i = 1, #files do out[#out + 1] = files[i] end
 			end
 		end
+		-- Merge anything living in the in-memory index (tests, no-FS hosts).
+		local prefix = resolve(dir or "")
+		for path in pairs(memory) do
+			if prefix == "" or path:sub(1, #prefix) == prefix then
+				local dup = false
+				for i = 1, #out do
+					if out[i] == path then dup = true break end
+				end
+				if not dup then out[#out + 1] = path end
+			end
+		end
+		table.sort(out)
 		return out
 	end
 

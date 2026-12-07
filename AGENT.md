@@ -23,10 +23,16 @@ Three things are unusual and must be preserved:
    Roblox on 2022-03-22 (all third-party audio > 6 s). The build generates PCM,
    writes a WAV, and resolves it through `getcustomasset` — the same pipeline
    `chess-rblx` uses for piece PNGs.
-2. **The loop is a state machine with a rewindable clock**
+2. **The soundtrack can be the user's own file.** `src/audio/sources.lua` scans
+   the workspace import folder and validates real audio (magic bytes, size, WAV
+   header) before `getcustomasset` is pointed at it. Resolution order is
+   `override > user file > synth`, and playback is verified at runtime with an
+   automatic fall back to the synthesised cue. Do not remove the fallback: it is
+   the only thing guaranteed to work with no internet and no upload.
+3. **The loop is a state machine with a rewindable clock**
    (`src/loop/engine.lua`), not a reload. A checkpoint is a verbatim snapshot of
    the client world model.
-3. **Client-only.** No `RemoteEvent`, no DataStore, no `HttpService`. State is
+4. **Client-only.** No `RemoteEvent`, no DataStore, no `HttpService`. State is
    the executor filesystem or memory.
 
 ---
@@ -43,7 +49,8 @@ Three things are unusual and must be preserved:
 | `src/core/class.lua` | Tiny OO (single inheritance, mixins). |
 | `src/audio/synth.lua` | PCM synth: polyBLEP oscillators, parallel formant biquads, one-pole LP, envelope, delay, Schroeder reverb, reverse swell, soft clip, 16-bit PCM + WAV, `loopify`, `chunk`. |
 | `src/audio/cues.lua` | The cue definitions. `return_by_death` is the signature sting. Every layer is notes + DSP. |
-| `src/audio/assetcache.lua` | `makefolder` → `isfile` → `writefile` → `getcustomasset`. Per-cue `.wav` + `.json` sidecar. |
+| `src/audio/sources.lua` | Finds user-supplied audio: alias matching, container sniffing (mp3/ogg/wav/flac/m4a), truncation + WAV header validation, numbered fallbacks. |
+| `src/audio/assetcache.lua` | Resolution chain `override > user file > synth`; writes synthesised WAVs, points `getcustomasset` at user files verbatim. |
 | `src/audio/manager.lua` | `SoundService` playback (`PlayLocalSound`), loop beds, engine event bindings, mute/volume. |
 | `src/loop/engine.lua` | The ability: `die` → hold → `rewind` → `respawned`. Owns clock, ledger, trauma, checkpoints, world, signals, timers. |
 | `src/loop/clock.lua` | Rewindable world clock; `rewind()` snaps time back and bumps the iteration. |
@@ -92,6 +99,19 @@ any `self.foo()` where `foo` is defined anywhere as a method. The vault's
 the colon form.
 
 ### 3.3 Audio
+- **Resolution order is fixed:** `config.audio.overrides[cue]` →
+  user file (`importDirs` scan, then `config.audio.files` hints) → synthesised
+  cue. `AssetCache.resolve()` is the single place that decides.
+- **Never delete the user's import folder.** `loader.clear()` wipes generated
+  `.wav`/`.json` only.
+- **Never trust a file extension.** `Sources.sniff()` checks magic bytes;
+  `Sources.validate()` also rejects truncated files and WAVs whose header
+  overruns the real length. All of these fail at play time in Roblox with no
+  error, which is why validation is upstream.
+- **Playback is verified.** `manager.play()` watches `Sound.Loaded`/`TimeLength`
+  and calls `cache.invalidate(cue)` + replays the synthesised source, emitting
+  `audioFallback`. Keep that path working; it is why a bad mp3 degrades instead
+  of silencing the sting.
 - **No `rbxassetid://` literals** in the engine. `tools/lint.lua` warns on them.
   Overrides live in `config.audio.overrides` (empty by default).
 - Rendering must stay **deterministic**: every noise source uses a per-layer
@@ -152,7 +172,9 @@ add keywords. A mod can do this at runtime with
 
 **A new sound** — add a builder to `builders` in `src/audio/cues.lua`, add it to
 `M.CUES` and `M.INFO`, then `luajit tools/preview_sfx.lua --only your_id` to
-listen. Keep layers deterministic (pass a `seed`).
+listen. Keep layers deterministic (pass a `seed`). If users should be able to
+supply their own file for it, add aliases in `src/audio/sources.lua`'s
+`M.ALIASES` — the file is then matched by name automatically.
 
 **A new theme / preset** — `mods/themes.lua`, `mods/presets.lua`. The palette
 lists them automatically.

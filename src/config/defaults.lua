@@ -102,10 +102,30 @@ M.DEFAULTS = {
 		sfxVolume = 0.85,
 		-- Ambient layers while inside a loop.
 		ambience = { "miasma" },
-		-- Optional override: map cue id -> your own rbxassetid string.
-		-- Left empty on purpose: Roblox privatised third-party audio in 2022,
-		-- so hardcoded IDs break; generated WAVs via getcustomasset always work.
+		-- Optional override: map cue id -> your own rbxassetid string (that you
+		-- own). Left empty on purpose: Roblox privatised third-party audio in
+		-- 2022, so hardcoded IDs of someone else's rip play nothing.
 		overrides = {},
+
+		-- Bring your own audio. Executors' getcustomasset() accepts ANY local
+		-- file, not just WAV - so an mp3/ogg/flac/m4a in the workspace folder
+		-- is used in place of the synthesised cue. Nothing is uploaded.
+		--
+		-- Drop files named after the cue (or one of its aliases) into:
+		importDirs = { "return-by-death/audio/import" },
+		--
+		-- Recognised names (case/spaces/punctuation ignored):
+		--   call_of_the_witch.mp3   return_by_death.ogg   rbd.wav
+		--   heart_crush.flac        death_sting.mp3       checkpoint.m4a
+		-- Plain numbers also work: 1.mp3 .. 13.mp3 map to the cue table order.
+		--
+		-- Or point at absolute paths explicitly:
+		files = {},
+		--   files = { return_by_death = "C:/Users/me/Music/cotw.mp3" },
+		--
+		-- Verify the file actually plays; if Roblox rejects it, fall back to
+		-- the synthesised version instead of going silent.
+		verifySources = true,
 	},
 
 	-- UI --------------------------------------------------------------------

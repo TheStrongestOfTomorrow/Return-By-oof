@@ -95,6 +95,30 @@ RMS per 50 ms:
 
 That 0.00 → 0.35 step in a single 50 ms window is the whole point.
 
+## 4b. When the user supplies the real recording
+
+`src/audio/sources.lua` makes the synthesised version the *fallback*, not the
+law. Drop `call_of_the_witch.mp3` into `return-by-death/audio/import/` (or set
+`config.audio.files.return_by_death` to an absolute path) and that file is served
+through `getcustomasset` instead.
+
+This is deliberately per-user: nothing is redistributed, so there is no
+copyright question for the repository, and the encoding quality problem
+disappears for anyone who owns a copy.
+
+Validation happens before the file is ever used:
+
+1. extension must be a known container,
+2. magic bytes must match a real container (`ID3`/frame-sync for mp3, `OggS`,
+   `fLaC`, `RIFF…WAVE`, `ftypM4A`),
+3. file must exceed `Sources.MIN_BYTES` (truncated downloads are the most common
+   silent failure),
+4. for WAV, the declared `data` chunk must fit inside the file.
+
+Then at runtime the manager watches `Sound.Loaded`/`TimeLength`; a source that
+never loads is invalidated for that cue and the synthesised version plays
+instead, with a warning and an `audioFallback` event.
+
 ## 5. Listening
 
 ```bash

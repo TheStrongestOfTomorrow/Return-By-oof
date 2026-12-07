@@ -28,6 +28,7 @@ local REQUIRED_MODULES = {
 	"src.audio.assetcache",
 	"src.audio.cues",
 	"src.audio.manager",
+	"src.audio.sources",
 	"src.audio.synth",
 	"src.config.deaths",
 	"src.config.defaults",
