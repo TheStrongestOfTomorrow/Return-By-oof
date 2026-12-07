@@ -1,2 +1,232 @@
 # Return-By-oof
-Return By death Fr Rblx
+
+**Return by Death, for Roblox.** A modular Luau implementation of Subaru Natsuki's
+ability from *Re:Zero − Starting Life in Another World* — the loop, the trauma,
+the taboo, and the sound — structured like
+[`chess-rblx`](https://github.com/TheStrongestOfTomorrow/chess-rblx) with an
+automatic deterministic loadstring build.
+
+Everything is **client-side**. There are no server scripts, no RemoteEvents, no
+DataStores and no HttpService calls in the shipped code.
+
+---
+
+## Quick load (Roblox / executor)
+
+<!-- LOADSTRING_START -->
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/TheStrongestOfTomorrow/Return-By-oof/main/dist/return-by-death.lua"))()
+```
+<!-- LOADSTRING_END -->
+
+Press **Ctrl+K** for the command palette, **F2** to hide the HUD.
+
+---
+
+## The ability
+
+| Rule | In the anime | In this build |
+| :--- | :--- | :--- |
+| **Return** | Death sends Subaru back to the last save point | `engine:die()` → scheduled rewind → checkpoint snapshot + clock restore |
+| **Memory** | Only Subaru remembers | `src/loop/ledger.lua` keeps every death the world forgot |
+| **Taboo** | Saying it out loud gets his heart crushed | `sdk.Say("return by death")` → `heart_crush` cue + a death |
+| **The cost** | It destroys him a little every time | `will` drains per death, `trauma` stacks, breakdown at low will |
+| **The sound** | "Call of the Witch" | synthesised from code, see below |
+
+A death is a *state machine*, not a `loadstring` refresh:
+
+```
+idle ──die()──► dying ──(hold ~2s)──► rewinding ──► respawned ──► idle
+                  │                       │
+                  │                       └─ restore checkpoint snapshot
+                  ├─ ledger row (repeat detection)   clock rewind (iteration++)
+                  ├─ will / trauma applied
+                  └─ audio: death cue + Return by Death sting
+```
+
+---
+
+## The sound (this is the part people get wrong)
+
+In *Re:Zero* the cue that lands on Return by Death is
+**"Call of the Witch" (魔女の呼び声, Majo no Yobigoe)** by Kenichiro Suehiro,
+S1 OST track 15. Its anatomy, and what this repository rebuilds:
+
+| Element of the real cue | How it is rebuilt here |
+| :--- | :--- |
+| Piercing, distorted female "eeeee" wail | Two formant-filtered saw voices on **D5 + Eb5** — a **minor second** apart |
+| Warmth stripped out, "cold metallic reverb" | Reverb send high-passed at **500 Hz** through a Schroeder network |
+| Reverse-reverb crescendo into the hit | `Synth.reverseSwell()` — reversed tail faded in before the attack |
+| Heart-squeeze sub thud | 62 Hz → 38 Hz tanh-saturated glide + squelch + chest thump |
+| Extreme dynamic range (silence → wall) | Measured crest factor **5.4**, 0.00 RMS for 1.4 s then a 0.35 RMS hit |
+
+**Why not just use a marketplace `rbxassetid`?** Because it does not work.
+Roblox made all third-party audio longer than **6 seconds private on 2022-03-22**
+([devforum announcement](https://devforum.roblox.com/t/action-needed-upcoming-changes-to-asset-privacy-for-audio/1701697)).
+A hardcoded Re:Zero rip silently plays nothing in your experience.
+
+So the soundtrack is **generated from code** and served the way `chess-rblx`
+serves its piece PNGs:
+
+```
+Cues.build(id)         pure Luau synthesis  -> 16-bit PCM
+        ↓
+Synth.toWav(buf)       RIFF/WAVE bytes
+        ↓
+writefile(path, wav)   return-by-death/audio/<cue>.wav
+        ↓
+getcustomasset(path)   -> SoundId -> SoundService:PlayLocalSound()
+```
+
+No internet needed at runtime, nothing to upload, and it works offline. If you
+*do* own an audio asset, you can override any cue:
+
+```lua
+config.audio.overrides = { return_by_death = "rbxassetid://YOUR_ID" }
+```
+
+Listen to the cues without Roblox:
+
+```bash
+luajit tools/preview_sfx.lua     # -> sfx/*.wav
+```
+
+| Cue | Length | Loop | What it is |
+| :--- | ---: | :--- | :--- |
+| `return_by_death` | 3.47 s | — | The sting: swell → minor-second wail + heart crush |
+| `witch_presence` | 8.25 s | yes | Witch bed while the loop is live |
+| `heart_crush` | 0.92 s | — | Taboo / hand on the heart |
+| `checkpoint` | 2.20 s | — | Save point established |
+| `time_rewind` | 1.30 s | — | Time dragging backwards |
+| `death` | 1.85 s | — | Tritone stab + impact + light going out |
+| `miasma` | 9.50 s | yes | 32 Hz drone ambience |
+| `heartbeat` | 1.45 s | yes | Anxiety pulse |
+| `loop_reset` | 1.40 s | — | Loop reset chime |
+| `ui_tick` / `ui_confirm` / `ui_deny` | ≤0.24 s | — | Interface ticks |
+| `return_sequence` | 3.97 s | — | Death → rewind → sting, as one transition |
+
+---
+
+## Repository structure
+
+```text
+Return-By-oof/
+├── init.lua                      # Bootstrap + embedding SDK (client-only)
+├── src/
+│   ├── audio/
+│   │   ├── synth.lua             # Pure-Luau synth: oscillators, formants, reverb, WAV
+│   │   ├── cues.lua              # The cue definitions (notes + DSP), incl. the sting
+│   │   ├── assetcache.lua        # getcustomasset + writefile cache -> SoundId
+│   │   └── manager.lua           # SoundService playback, loops, engine bindings
+│   ├── config/
+│   │   ├── defaults.lua          # Every tunable, documented
+│   │   ├── deaths.lua            # Death catalogue + free-text inference
+│   │   └── theme.lua             # Colour ramps
+│   ├── core/
+│   │   ├── bit32.lua             # Portable bit ops (no Lua 5.3 syntax)
+│   │   ├── json.lua              # Deterministic JSON (sorted keys)
+│   │   ├── events.lua            # Synchronous emitter
+│   │   ├── util.lua              # Helpers
+│   │   └── class.lua             # Tiny OO
+│   ├── loop/
+│   │   ├── engine.lua            # The ability: die -> rewind -> respawn
+│   │   ├── clock.lua             # Rewindable world clock
+│   │   ├── checkpoint.lua        # Save points + snapshots
+│   │   ├── world.lua             # The client-side model that gets rewound
+│   │   ├── trauma.lua            # Will + trauma meters, breakdown
+│   │   └── ledger.lua            # Memory ledger, repeat detection, stats
+│   ├── net/local.lua             # Same-device shared loop state (writefile)
+│   ├── state/
+│   │   ├── session.lua           # Owns engine + audio + vault + event bus
+│   │   └── ability.lua           # The rules: taboo, save point, limits
+│   ├── storage/
+│   │   ├── fs.lua                # Executor filesystem wrapper (memory fallback)
+│   │   └── vault.lua             # settings.json + ledger.json persistence
+│   ├── ui/
+│   │   ├── app.lua               # Workbench mount + tick loop
+│   │   ├── hud.lua               # Loop / will / trauma HUD
+│   │   ├── palette.lua           # Ctrl+K fuzzy command palette
+│   │   └── widgets.lua           # Reusable GUI builders + death vignette
+│   └── util/signal.lua           # Observable values for the UI
+├── ui-lib/window.lua             # Draggable/resizable ScreenGui window
+├── mods/
+│   ├── registry.lua              # Runtime themes / presets / deaths
+│   ├── themes.lua
+│   └── presets.lua               # casual / canon / brutal / ghost
+├── tools/
+│   ├── bundle.lua                # Deterministic bundler -> dist/
+│   ├── lint.lua                  # Luau portability + client-only + dot-call checks
+│   └── preview_sfx.lua           # Render all cues to .wav
+├── test/run.lua                  # 91-check headless suite
+├── examples/
+│   ├── embedding/host_script.lua
+│   └── embedding/headless_bot.lua
+├── docs/SOUND_DESIGN.md
+└── dist/
+    ├── return-by-death.lua       # Single-file build (loadstring-ready)
+    └── return-by-death.manifest.json
+```
+
+---
+
+## Build, test, lint
+
+```bash
+luajit tools/lint.lua            # portability + client-only rules
+luajit test/run.lua              # 91 checks: synth, WAV, loop, ledger, SDK, bundle
+luajit tools/bundle.lua          # -> dist/return-by-death.lua
+luajit tools/bundle.lua --check  # verify dist/ is in sync (used by PR CI)
+luajit tools/preview_sfx.lua     # listen to the soundtrack
+luajit examples/embedding/headless_bot.lua
+```
+
+CI (`.github/workflows/build.yml`) lints, tests, bundles, re-tests the bundle and
+pushes `dist/` + the README loadstring block on `main`.
+
+---
+
+## Embedding SDK
+
+```lua
+local sdk = loadstring(game:HttpGet(".../dist/return-by-death.lua"))({
+    headless = false,
+    place = "Roswaal Manor",
+    config = { loop = { tabooEnabled = true }, audio = { masterVolume = 0.6 } },
+})
+
+sdk.Die("the cliff gave way", { kind = "fall" })  -- trigger a loop
+sdk.Say("return by death")                        -- trip the taboo
+sdk.Status()                                      -- iteration, will, trauma, place
+sdk.SavePoint("Before the mansion")               -- new checkpoint
+sdk.Memories(10)                                  -- what nobody else remembers
+sdk.Stats()                                       -- per-type death counts
+sdk.ExportLedger()                                -- canonical JSON
+sdk.PlayCue("return_by_death")
+sdk.SetTheme("witch_red"); sdk.SetPreset("canon")
+sdk.Unload()
+```
+
+Events: `sdk.engine.events:on("died" | "rewound" | "respawned" | "breakdown" |
+"checkpointCreated" | "reset", fn)`.
+
+---
+
+## What this can and cannot do
+
+**It can:** rewind a client-side model (vitals, entities, flags, the clock),
+track every death across sessions, detect repeat deaths, drive audio and UI,
+persist a ledger, and run with no server at all.
+
+**It cannot:** revive your real Roblox character, undo server-replicated state,
+affect other players, or hurt anyone. Those need server scripts, and this build
+ships none. `sdk.ability.limits()` says so in-game.
+
+Audio is generated, not sampled — "Call of the Witch" is a copyrighted work by
+Kenichiro Suehiro; this is an *evocation* built from the documented structure of
+the cue (minor-second cluster, reverse reverb, sub thud), not a recording.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
