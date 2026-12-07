@@ -1,0 +1,10 @@
+# Generated audio (build artefacts: luajit tools/preview_sfx.lua)
+sfx/
+*.wav
+
+# Local caches / scratch
+.cache/
+tmp/
+__pycache__/
+*.pyc
+.pytest_cache/
