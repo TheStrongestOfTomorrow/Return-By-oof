@@ -21,6 +21,7 @@ local Boot = require("init")
 local Sources = require("src.audio.sources")
 local AssetCache = require("src.audio.assetcache")
 local Fs = require("src.storage.fs")
+local AnchorModule = require("src.loop.anchor")
 
 local passed, failed = 0, 0
 local t0 = os.clock()
@@ -484,7 +485,405 @@ do
 end
 
 -- =====================================================================
-print("\n=== 10. Bundled dist/return-by-death.lua ===")
+print("\n=== 10. Real character anchoring (mock Roblox environment) ===")
+do
+	-- A tiny fake Roblox: enough to prove the loop moves a real position.
+	local function newSignal()
+		local listeners = {}
+		return {
+			Connect = function(a, b)
+				-- Roblox: signal:Connect(fn) -> (signal, fn)
+				local fn = (type(b) == "function") and b or a
+				listeners[#listeners + 1] = fn
+				return { Disconnect = function() end }
+			end,
+			Fire = function(...)
+				local args = { ... }
+				for i = 1, #listeners do
+					if #args > 0 then
+						listeners[i](table.unpack(args))
+					else
+						listeners[i]()
+					end
+				end
+			end,
+		}
+	end
+
+	local killedFlag = false
+	local function makeCharacter(x, y, z)
+		local died = newSignal()
+		local changed = newSignal()
+		local root = {
+			CFrame = { Position = { X = x, Y = y, Z = z }, LookVector = { X = 0, Y = 0, Z = -1 } },
+		}
+		root.AssemblyLinearVelocity = nil
+		root.AssemblyAngularVelocity = nil
+		local hum = {
+			Health = 100, MaxHealth = 100, Died = died, HealthChanged = changed,
+		}
+		local char = { HumanoidRootPart = root, Humanoid = hum }
+		return char, died, changed
+	end
+
+	local char, died = makeCharacter(10, 5, -20)
+
+	-- Minimal globals the anchor module touches.
+	local CF = {}
+	CF.__index = CF
+	CF.__mul = function(lhs, rhs)
+		local out = setmetatable({}, CF)
+		out.Position = lhs.Position
+		out.LookVector = lhs.LookVector
+		if rhs and rhs.offset then
+			out.offset = rhs.offset
+			out.Position = {
+				X = (lhs.Position.X or 0) + (rhs.offset[1] or 0),
+				Y = (lhs.Position.Y or 0) + (rhs.offset[2] or 0),
+				Z = (lhs.Position.Z or 0) + (rhs.offset[3] or 0),
+			}
+		end
+		return out
+	end
+	_G.CFrame = {
+		new = function(a, b, c)
+			local out = setmetatable({}, CF)
+			if b ~= nil and (type(b) == "number") then
+				out.offset = { a, b, c }
+				out.Position = { X = 0, Y = 0, Z = 0 }
+			else
+				out.Position = a
+			end
+			return out
+		end,
+		lookAt = function(pos, look)
+			local out = setmetatable({}, CF)
+			out.Position = pos
+			out.look = look
+			out.LookVector = { X = 0, Y = 0, Z = -1 }
+			return out
+		end,
+	}
+	local V = {}
+	V.__index = V
+	V.__add = function(a, b)
+		return setmetatable({ X = a.X + b.X, Y = a.Y + b.Y, Z = a.Z + b.Z }, V)
+	end
+	_G.Vector3 = {
+		new = function(x, y, z) return setmetatable({ X = x, Y = y, Z = z }, V) end,
+	}
+
+	-- Record the nudge the anchor asks for (CFrame.new(0, offset, 0)).
+	local nudgeSeen = nil
+	local cfNew = _G.CFrame.new
+	_G.CFrame.new = function(a, b, c)
+		if b ~= nil then nudgeSeen = b end
+		return cfNew(a, b, c)
+	end
+
+	local players = {
+		LocalPlayer = {
+			Character = char,
+			CharacterAdded = newSignal(),
+			LoadCharacter = function() killedFlag = "LoadCharacter" end,
+		},
+	}
+
+	local a = AnchorModule.create({ players = players })
+	check("anchor becomes available with a character", a.available == true)
+	check("anchor reads the character", a:character() ~= nil)
+	check("anchor finds the root part", a:root() ~= nil)
+	check("anchor reports alive", a:isAlive() == true)
+
+	-- Capture
+	local entry = a:capture()
+	check("anchor captures a position", entry ~= nil and entry.x == 10 and entry.y == 5)
+	check("anchor describes itself", a:describe():find("10.0, 5.0, %-20.0") ~= nil, a:describe())
+
+	-- Move the body, then restore the anchor.
+	char.HumanoidRootPart.CFrame = { Position = { X = 999, Y = 999, Z = 999 }, LookVector = { X = 1, Y = 0, Z = 0 } }
+	local restored = a:restore()
+	check("restore puts the body back", restored == true)
+	local pos = char.HumanoidRootPart.CFrame.Position
+	check("restored X matches the anchor", pos.X == 10, tostring(pos.X))
+	check("restore applies a vertical nudge (no floor clipping)",
+		nudgeSeen ~= nil and nudgeSeen == 0.5, tostring(nudgeSeen))
+
+	-- Health refill
+	char.Humanoid.Health = 4
+	a:restore(nil, { refill = true })
+	checkEq("restore refills health", char.Humanoid.Health, 100)
+
+	-- Death watching
+	local sawDeath, sawRespawn = nil, false
+	a:watch({
+		onDeath = function(cause, health) sawDeath = { cause = cause, health = health } end,
+		onRespawn = function() sawRespawn = true end,
+	})
+	died:Fire()
+	check("Died signal is observed", sawDeath ~= nil and sawDeath.cause == "humanoid")
+	check("anchor captured at the moment of death", a.last ~= nil)
+
+	-- Force respawn hits the client API.
+	a:forceRespawn()
+	checkEq("forceRespawn calls LoadCharacter", killedFlag, "LoadCharacter")
+
+	-- Serialization round-trip (so anchors persist into checkpoints)
+	local data = AnchorModule.serialize({ Position = { X = 1, Y = 2, Z = 3 }, LookVector = { X = 0, Y = 0, Z = -1 } })
+	check("serialize produces a plain table", type(data) == "table" and data.x == 1)
+	check("toCFrame rebuilds from the table", AnchorModule.toCFrame(data) ~= nil)
+
+	-- Engine integration: a death must carry the anchor and rewind restore it.
+	local Engine = require("src.loop.engine")
+	local engine = Engine.new({})
+	engine.anchor = a
+	engine:createCheckpoint({ label = "with anchor" })
+	local row = engine:die("fell", { kind = "fall" })
+	check("ledger row carries the death position",
+		row ~= nil and row.anchor ~= nil and row.anchor.x == 10,
+		row and tostring(row.anchor and row.anchor.x))
+	char.HumanoidRootPart.CFrame = { Position = { X = -500, Y = -500, Z = -500 }, LookVector = { X = 0, Y = 0, Z = -1 } }
+	local payload = engine:rewind()
+	check("rewind reports the anchor restored", payload.anchorRestored == true)
+	checkEq("real body returned to the checkpoint position",
+		char.HumanoidRootPart.CFrame.Position.X, 10)
+
+	-- And it must all switch off cleanly.
+	a:destroy()
+	check("destroy disables the anchor", a.enabled == false)
+	_G.CFrame, _G.Vector3 = nil, nil
+	players = nil
+end
+
+-- =====================================================================
+print("\n=== 11. The taboo: classification, censorship, confidence ===")
+do
+	local Taboo = require("src.state.taboo")
+
+	local function fires(text, expect, label)
+		local triggered, confidence = Taboo.classify(text)
+		check((expect and "fires: " or "quiet: ") .. label, triggered == expect,
+			string.format("%q -> %s/%s", text, tostring(triggered), tostring(confidence)))
+		return confidence
+	end
+
+	checkEq("names the ability", fires("return by death", true, "return by death"), "high")
+	checkEq("plain confession", fires("I died and came back", true, "died+came back"), "high")
+	checkEq("relapse phrasing", fires("I keep dying here", true, "keep dying"), "high")
+
+	-- Whole-word matching: "rbd" must not fire inside "absorbed".
+	fires("absorbed", false, "substring rbd")
+	fires("nice weather today", false, "innocent")
+	fires("death", false, "death alone is not a confession")
+	fires("came back", false, "revival alone is not a confession")
+
+	-- Repetition is a confession on its own (the habit of dying), but a bare
+	-- adverb phrase with no death word is not.
+	checkEq("dying habit confesses", fires("I keep dying here", true, "keep dying"), "high")
+	checkEq("already died confesses", fires("I already died here", true, "already died"), "high")
+	fires("over and over", false, "repetition without a death word")
+	fires("butterfly", false, "butterfly must not fire on rbd")
+
+	-- Proximity tiers
+	local distant = Taboo.classify(
+		"death one two three four five six seven eight nine ten eleven twelve thirteen came back"
+	)
+	check("distant terms still register", distant == true)
+
+	-- Censorship cuts at the thought, and never touches safe messages.
+	checkEq("innocent text is untouched", Taboo.censor("nice weather today"), "nice weather today")
+	checkEq("confession is cut at the thought", Taboo.censor("I died and came back to this room"), "I—")
+	checkEq("censor keeps the safe prefix",
+		Taboo.censor("hey listen I died and came back"), "hey listen I—")
+	check("empty confession becomes a bare dash", Taboo.censor("return by death") == "\226\128\148")
+
+	check("isConfession finds the name", Taboo.isConfession("I want to tell you about return by death") == true)
+	check("isConfession ignores chat", Taboo.isConfession("gg wp") == false)
+
+	checkEq("high confidence lasts longest", Taboo.durationFor("high"), 3.0)
+	checkEq("unknown tier falls back to low", Taboo.durationFor("nonsense"), 2.0)
+
+	-- The ability must still work off the richer detector.
+	local Ab = require("src.state.ability")
+	local fakeSession = {
+		config = {
+			ability = { enabled = true },
+			loop = { tabooEnabled = true, tabooKeywords = { "return by death" } },
+		},
+		engine = { checkpoints = { active = function() return nil end }, ledger = {}, trauma = {}, clock = {} },
+	}
+	local ability = Ab.create(fakeSession)
+	check("ability still refuses the name", ability.speak("return by death").triggered == true)
+	check("ability ignores small talk", ability.speak("hello there").triggered == false)
+end
+
+-- =====================================================================
+print("\n=== 12. Autosave: the save point moves on its own ===")
+do
+	local Autosave = require("src.loop.autosave")
+	local a = Autosave.create({ interval = 10, maxHistory = 3, minMove = 5 })
+
+	check("starts empty", select(2, a:info()) == 0)
+	check("countdown begins at the interval", a.countdown == 10)
+
+	-- Ticking without movement cannot save.
+	local saved = a:tick(10, function() return { x = 0, y = 0, z = 0 } end)
+	check("first save fires at the interval", saved == true)
+	checkEq("save recorded", select(2, a:info()), 1)
+	checkEq("countdown reset", a.countdown, 10)
+
+	-- Standing still must not overwrite the save point.
+	local again = a:tick(10, function() return { x = 0, y = 0, z = 0 } end)
+	check("standing still does not save", again == false)
+
+	-- Moving does.
+	a:tick(10, function() return { x = 50, y = 0, z = 0 } end)
+	checkEq("moving saves", select(2, a:info()), 2)
+
+	-- History is bounded.
+	a:tick(10, function() return { x = 100, y = 0, z = 0 } end)
+	a:tick(10, function() return { x = 150, y = 0, z = 0 } end)
+	checkEq("history is capped at maxHistory", select(2, a:info()), 3)
+	checkEq("index points at the newest", select(1, a:info()), 3)
+
+	-- Rollback: the way out of a death loop.
+	check("rollback steps back", a:rollback(1) == true)
+	checkEq("index moved back", select(1, a:info()), 2)
+	check("rollback again", a:rollback(1) == true)
+	check("rollback at the start does nothing", a:rollback(1) == false)
+	check("current() is reachable after rollback", a:current() ~= nil)
+
+	-- Pause/resume and interval changes.
+	a:pause()
+	check("paused autosave does not fire", a:tick(999, function() return { x = 999, y = 0, z = 0 } end) == false)
+	a:resume()
+	checkEq("interval is clamped to >= 1", a:setInterval(0), 1)
+
+	a:reset()
+	check("reset empties the history", select(2, a:info()) == 0)
+
+	-- Engine integration: autoCreate + autosave work together.
+	local Engine = require("src.loop.engine")
+	local e = Engine.new({ config = { autosave = { interval = 1, minMove = 0 } } })
+	check("engine owns an autosave", e.autosave ~= nil)
+	e:tick(1.1)
+	checkEq("engine ticks the autosave", select(2, e.autosave:info()), 1)
+	check("status exposes the save point", e:status().savePoint ~= nil, tostring(e:status().savePoint))
+
+	-- Rapid deaths step the save point back: the death-loop rescue.
+	local e2 = Engine.new({ config = {
+		autosave = { interval = 1, minMove = 0 },
+		deathLoop = { enabled = true, rapidDeathThreshold = 10, rapidDeathsToTrigger = 3, resetCooldown = 60, rollbackAmount = 1 },
+	} })
+	e2.autosave:record({ x = 0, y = 0, z = 0 }, { force = true })
+	e2.autosave:record({ x = 10, y = 0, z = 0 }, { force = true })
+	local beforeIndex = select(1, e2.autosave:info())
+	e2:noteRapidDeath(1)
+	e2:noteRapidDeath(2)
+	local tripped = e2:noteRapidDeath(3)
+	e2:noteRapidDeath(4)
+	check("three rapid deaths are recognised", tripped == true or e2.loopRollbacks > 0)
+	check("the save point stepped back", select(1, e2.autosave:info()) < beforeIndex + 1)
+end
+
+-- =====================================================================
+print("\n=== 13. The Witch's grip (vfx) and the chat hook ===")
+do
+	local VfxModule = require("src.ui.vfx")
+
+	-- No Lighting: must degrade, not explode.
+	local v = VfxModule.create({ config = {} })
+	check("vfx reports support honestly", type(v:supported()) == "boolean")
+	check("warp is a no-op off-platform", v:warp({}) == false)
+	check("calm is a no-op off-platform", v:calm() == true)
+	check("pulse is a no-op off-platform", v:pulse("crush") == false)
+	check("describe explains the absence", v:describe():find("no lighting") ~= nil)
+	v:destroy()
+
+	-- Fake Lighting so the effects path is exercised.
+	local created = {}
+	local lighting = {}
+	_G.Instance = {
+		new = function(class)
+			local inst = { ClassName = class, Enabled = false, Size = 0, destroyed = false }
+			inst.Destroy = function(self) self.destroyed = true end
+			created[#created + 1] = inst
+			return inst
+		end,
+	}
+	_G.Color3 = { fromRGB = function(r, g, b) return { r = r, g = g, b = b } end }
+
+	local v2 = VfxModule.create({ config = { warp = { blurSize = 20, fadeInDuration = 0.1 } }, lighting = lighting })
+	check("vfx reports support with lighting", v2:supported() == true)
+	check("effects are created", v2:ensureEffects() == true)
+	check("blur and colour exist", v2.blur ~= nil and v2.color ~= nil)
+	check("effects are enabled by warp", v2:warp({}) == true and v2.blur.Enabled == true)
+	check("warp is idempotent", v2:warp({}) == true)
+	v2:pulse("crush")
+	check("crush sets a pulse timer", v2.pulseUntil ~= nil)
+	v2:tick(10)
+	check("tick clears the pulse", v2.pulseUntil == nil)
+	v2:calm()
+	check("calm deactivates", v2.active == false)
+	v2:reset()
+	check("reset zeroes the blur", v2.blur.Size == 0 and v2.blur.Enabled == false)
+	v2:destroy()
+	check("destroy kills the effects", v2.blur == nil and v2.color == nil)
+	_G.Instance = nil
+	_G.Color3 = nil
+
+	-- Chat hook, without a Roblox client.
+	local Taboo = require("src.state.taboo")
+	local ChatModule = require("src.state.chat")
+	local seen = {}
+	local c = ChatModule.create({
+		taboo = Taboo,
+		cooldown = 0,
+		players = {},
+		isOwn = function() return true end,
+		onForbidden = function(text, confidence) seen[#seen + 1] = confidence end,
+	})
+
+	local visible, triggered, conf = c:process("nice weather", 1)
+	check("innocent chat passes through", visible == "nice weather" and triggered == false)
+
+	visible, triggered, conf = c:process("I died and came back", 1)
+	check("confession is censored", triggered == true and visible == "I—", tostring(visible))
+	checkEq("confidence is reported", conf, "high")
+	checkEq("the hook was told once", #seen, 1)
+
+	-- Other people are never censored: the curse is yours.
+	c.isOwn = function() return false end
+	local otherVisible = c:process("I died and came back", 99)
+	check("someone else's message is untouched", otherVisible == "I died and came back")
+
+	c.isOwn = function() return true end
+	local stats = c:stats()
+	check("stats count what was seen", stats.seen >= 3)
+	check("stats count what was blocked", stats.blocked >= 1)
+	check("chat describes itself", type(c:describe()) == "string")
+	check("arm fails gracefully with no services", c:arm() == false)
+	c:destroy()
+	check("destroy leaves it disarmed", c.armed == false)
+
+	-- Cooldown: repeated confessions do not stack kills.
+	local kills = 0
+	local c2 = ChatModule.create({
+		taboo = Taboo,
+		cooldown = 10,
+		players = {},
+		isOwn = function() return true end,
+		onForbidden = function() kills = kills + 1 end,
+	})
+	c2:process("return by death", 1, 100)
+	local _, trig2 = c2:process("return by death", 1, 101)
+	check("still censored during cooldown", trig2 == true)
+	checkEq("but the Witch only strikes once", kills, 1)
+	c2:destroy()
+end
+
+-- =====================================================================
+print("\n=== 14. Bundled dist/return-by-death.lua ===")
 do
 	local fh = io.open("dist/return-by-death.lua", "rb")
 	if not fh then

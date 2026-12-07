@@ -32,7 +32,26 @@ Three things are unusual and must be preserved:
 3. **The loop is a state machine with a rewindable clock**
    (`src/loop/engine.lua`), not a reload. A checkpoint is a verbatim snapshot of
    the client world model.
-4. **Client-only.** No `RemoteEvent`, no DataStore, no `HttpService`. State is
+4. **The loop moves the real character.** `src/loop/anchor.lua` listens to
+   `Humanoid.Died`, captures `HumanoidRootPart.CFrame` at the moment of death,
+   and restores it on rewind with a +0.5 stud nudge and a health refill. This is
+   the one thing the popular free scripts get right and a pure simulation does
+   not: an ability that never moves you is not the ability. It is client-side
+   and best-effort (a server can correct the position); say so, never claim
+   otherwise.
+5. **The save point advances on its own.** `src/loop/autosave.lua` appends a
+   position every interval, refuses to save when you have not moved (`minMove`),
+   and caps history. Canon: Subaru does not choose his save point. Three rapid
+   deaths roll it back one slot (`Engine:noteRapidDeath`) — that is the escape
+   from a death loop, and it must keep working.
+6. **The taboo is a classifier, not a keyword grep.** `src/state/taboo.lua`
+   scores death vocabulary + revival vocabulary + word distance, plus repeat
+   phrasing ("I keep dying") and the ability's name. Confidence tiers drive the
+   reaction duration. `src/state/chat.lua` hooks
+   `TextChatService.OnIncomingMessage` and censors **your own** messages only —
+   never other players', never on the server. `censor()` must return innocent
+   text byte-for-byte; there is a test for it.
+7. **Client-only.** No `RemoteEvent`, no DataStore, no `HttpService`. State is
    the executor filesystem or memory.
 
 ---
@@ -53,6 +72,8 @@ Three things are unusual and must be preserved:
 | `src/audio/assetcache.lua` | Resolution chain `override > user file > synth`; writes synthesised WAVs, points `getcustomasset` at user files verbatim. |
 | `src/audio/manager.lua` | `SoundService` playback (`PlayLocalSound`), loop beds, engine event bindings, mute/volume. |
 | `src/loop/engine.lua` | The ability: `die` → hold → `rewind` → `respawned`. Owns clock, ledger, trauma, checkpoints, world, signals, timers. |
+| `src/loop/anchor.lua` | Real-character tie-in: `Humanoid.Died` → capture CFrame → restore on rewind. |
+| `src/loop/autosave.lua` | The self-advancing save point: interval, `minMove` guard, bounded history, `rollback`. |
 | `src/loop/clock.lua` | Rewindable world clock; `rewind()` snaps time back and bumps the iteration. |
 | `src/loop/checkpoint.lua` | Save-point slots with JSON snapshots + FNV hash, capped at `maxSlots`. |
 | `src/loop/world.lua` | Client model that is restored: vitals, entities, flags, place. |
@@ -62,6 +83,8 @@ Three things are unusual and must be preserved:
 | `src/config/deaths.lua` | Death catalogue + `infer(text)` from free text/state. |
 | `src/config/theme.lua` | Colour ramps. |
 | `src/state/session.lua` | Owns engine + audio + vault + shared bus; forwards engine events. |
+| `src/state/taboo.lua` | Confession classifier (death + revival + distance + repetition) and mid-sentence `censor`. |
+| `src/state/chat.lua` | `TextChatService.OnIncomingMessage` hook; censors your own messages only. |
 | `src/state/ability.lua` | The *rules*: taboo detection, save point, limits. |
 | `src/storage/fs.lua` | Executor FS wrapper, memory fallback, `lua_io` for tests. |
 | `src/storage/vault.lua` | `settings.json` + XOR-obfuscated `ledger.json`. Accepts engine *or* ledger. |
@@ -70,6 +93,7 @@ Three things are unusual and must be preserved:
 | `src/ui/app.lua` | Mounts window/HUD/vignette/palette, owns the tick loop. |
 | `src/ui/hud.lua` | Loop / will / trauma HUD + console mirror. |
 | `src/ui/palette.lua` | Ctrl+K fuzzy palette (works headless too). |
+| `src/ui/vfx.lua` | The Witch's grip: BlurEffect + ColorCorrectionEffect + camera drift, all restored on `calm`/`reset`. |
 | `src/ui/widgets.lua` | GUI builders; return plain tables when `Instance` is absent. |
 | `ui-lib/window.lua` | Draggable/resizable ScreenGui window. |
 | `mods/*` | Runtime registry: themes, presets (`casual`, `canon`, `brutal`, `ghost`). |
@@ -134,7 +158,16 @@ the colon form.
 - A checkpoint is a **copy**, never a reference. `Checkpoint:restore()` deep
   copies `Util.copy`.
 
-### 3.5 Client-only
+### 3.5 Adding a module
+
+Bundle IDs are explicit in `tools/bundle.lua` under `REQUIRED_MODULES` (sorted).
+A module that is not listed there is not in `dist/`, and the build will still
+pass — so add it in the same commit. `test/run.lua` sections 10–13 show the
+pattern for testing Roblox-touching code: build a tiny fake client (signals,
+`CFrame`/`Vector3` with arithmetic metamethods, `Instance.new`) inside the test
+block and clear the globals afterwards.
+
+### 3.6 Client-only
 - Forbidden service names in `src/`: `ServerStorage`, `ServerScriptService`,
   `DataStoreService`, `MessagingService`, `MemoryStoreService`,
   `ChangeHistoryService`. `tools/lint.lua` fails the build on any of them.
@@ -186,8 +219,12 @@ lists them automatically.
 
 ## 6. Known limits (by design, stated in-game via `ability.limits()`)
 
-- Cannot revive the real Roblox character or undo server state.
+- Cannot undo server-replicated state. It *can* move your own character, but the
+  server may correct it; `LoadCharacter()` is executor-dependent, so it is off
+  by default (`config.anchor.forceRespawn`).
 - Cannot affect other players; `src/net/local.lua` only shares state on one device.
+- Chat censorship is presentation only, and only in your own client. It never
+  alters what the server receives.
 - The audio is an evocation of Suehiro's cue, not a recording.
 
 ---

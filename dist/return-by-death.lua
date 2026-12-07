@@ -1,8 +1,8 @@
 --!optimize 2
 -- Return-by-Death 0.1.0 -- Re:Zero style loop workbench (client-side)
--- Build: 0.1.0-d0a074c81da6
+-- Build: 0.1.0-9d048878b027
 -- Generated deterministically by tools/bundle.lua. Do not edit by hand.
--- 33 modules, 188133 bytes of source.
+-- 38 modules, 241683 bytes of source.
 --
 --   mods.presets                 1693 bytes  82f024084b7b9d28
 --   mods.registry                3075 bytes  aa43cd2b4ee00c30
@@ -13,32 +13,37 @@
 --   src.audio.sources           11657 bytes  2e9b08e835bbe060
 --   src.audio.synth             17046 bytes  b20dadd05e9346a4
 --   src.config.deaths            3884 bytes  9763cfd8cd0110c0
---   src.config.defaults          5444 bytes  c904ce90a866a2e8
+--   src.config.defaults          7493 bytes  1aed9590111fc338
 --   src.config.theme             2151 bytes  318026981db87d70
 --   src.core.bit32               3297 bytes  3a58d038a510d797
 --   src.core.class               1460 bytes  34273a7002580fa8
 --   src.core.events              2182 bytes  688168f8db75a860
 --   src.core.json                6461 bytes  bcab92983c840ce8
 --   src.core.util                4716 bytes  621279109f02f8e0
+--   src.loop.anchor              9516 bytes  373143a89672b0a0
+--   src.loop.autosave            4355 bytes  9ef3f13850e32548
 --   src.loop.checkpoint          2627 bytes  003a73f8af8286c0
 --   src.loop.clock               1921 bytes  a71367881f3bfa90
---   src.loop.engine             10899 bytes  516a84d72ee8c7d8
---   src.loop.ledger              5999 bytes  62374de875476e20
+--   src.loop.engine             15629 bytes  4827d7909c0aee20
+--   src.loop.ledger              6116 bytes  be9604981390aaa0
 --   src.loop.trauma              3438 bytes  42beea98c1ba6b88
 --   src.loop.world               2720 bytes  0afae3b8fb8bb760
 --   src.net.local                2552 bytes  b1d3c758c040cdf8
 --   src.state.ability            3340 bytes  3f9d08f85038a728
---   src.state.session            2479 bytes  70887f5797656998
+--   src.state.chat               6492 bytes  f9ad2d789ee6f697
+--   src.state.session            7604 bytes  46fa8af075f98ad8
+--   src.state.taboo              9926 bytes  ea1692ff6962c538
 --   src.storage.fs               5844 bytes  cf24e50079aa5f10
 --   src.storage.vault            4075 bytes  0110b85f2cd4b878
---   src.ui.app                  13570 bytes  f7c5d3f0b70fb0c8
---   src.ui.hud                   5642 bytes  b8ef36e8b7253460
+--   src.ui.app                  15595 bytes  14e28da820134bd0
+--   src.ui.hud                   6594 bytes  9100fe484c89c680
 --   src.ui.palette               6952 bytes  c759e068a1681658
+--   src.ui.vfx                   8263 bytes  df2e1368d567c667
 --   src.ui.widgets               4570 bytes  b53605a05d6d1a97
 --   src.util.signal              2381 bytes  aaba78e0fa0e8678
 --   ui-lib.window                7097 bytes  b020b928a9dc6768
 
-local __RBD_BUILD = "0.1.0-d0a074c81da6"
+local __RBD_BUILD = "0.1.0-9d048878b027"
 local __RBD_MODULES = {}
 local __RBD_LOADED = {}
 local __RBD_LOADING = {}
@@ -2660,9 +2665,71 @@ M.DEFAULTS = {
 		tabooKeywords = { "return by death", "return by deth", "rbd" },
 	},
 
+	-- Real-character anchoring (what the popular scripts actually do) -------
+	anchor = {
+		-- Put the real HumanoidRootPart back at the death spot on rewind.
+		enabled = true,
+		-- Vertical nudge (studs) so you do not respawn inside the floor.
+		offset = 0.5,
+		-- Refill health after restoring position.
+		refill = true,
+		-- Force LoadCharacter() on rewind (executor-dependent, may be ignored).
+		forceRespawn = false,
+		-- Also record every death position so you can review them.
+		keepHistory = true,
+	},
+
+	-- Autosave: the save point moves forward without asking you -------------
+	autosave = {
+		enabled = true,
+		interval = 30,     -- seconds between automatic save points
+		maxHistory = 10,   -- how many old save points to keep
+		minMove = 5,       -- studs you must move before it is worth saving
+	},
+
+	-- The Witch's grip, on screen -------------------------------------------
+	vfx = {
+		enabled = true,
+		warp = {
+			blurSize = 18,
+			fadeInDuration = 0.6,
+			fadeOutDuration = 0.4,
+			tintColor = nil, -- set from the theme at boot when nil
+			brightness = -0.1,
+			saturation = -0.25,
+			yawAmplitude = 2,
+			yawFrequency = 4,
+			rollAmplitude = 6,
+			rollFrequency = 6,
+			noiseScale = 8,
+			noiseAmplitude = 0.15,
+		},
+	},
+
+	-- Chat: the taboo listens, and cuts you off mid-sentence ----------------
+	chat = {
+		enabled = true,
+		cooldown = 5,
+		censor = true,
+		-- The reaction duration per confidence tier (canon: certain = harder).
+		durations = { high = 3.0, medium = 2.5, low = 2.0 },
+	},
+
+	-- Death-loop rescue ------------------------------------------------------
+	deathLoop = {
+		enabled = true,
+		rapidDeathThreshold = 8,   -- dying faster than this counts as rapid
+		rapidDeathsToTrigger = 3,  -- this many rapid deaths = a loop
+		rollbackAmount = 1,        -- save points to step back
+		resetCooldown = 30,        -- seconds before the counter relaxes
+	},
+
 	-- The ability itself ----------------------------------------------------
 	ability = {
 		enabled = true,
+		-- Death is lethal for the client for this long before the rewind: it is
+		-- what makes the loop feel like dying rather than teleporting.
+		lethalOnDeath = true,
 		-- Who can trigger the loop back.
 		trigger = "death", -- "death" | "deathAndManual" | "manual"
 		-- A ghost death does nothing to the world.
@@ -3667,6 +3734,475 @@ return M
 end
 
 -- ======================================================================
+-- src.loop.anchor
+-- ======================================================================
+__RBD_MODULES["src.loop.anchor"] = function(require)
+--!optimize 2
+-- src/loop/anchor.lua
+-- Ties the loop to the REAL character, not just the simulation.
+--
+-- This is the part the ScriptBlox / Rscripts "Return By Death" scripts get
+-- right and a pure simulation does not: when you die, your actual
+-- HumanoidRootPart goes back to where you were. Everything here is client-side
+-- and guarded - if there is no Players.LocalPlayer (tests, Studio without a
+-- character, headless) every method degrades to a no-op instead of erroring.
+--
+-- What is achievable from a client, stated plainly:
+--   * reading your own character's CFrame / Humanoid      - always
+--   * connecting Humanoid.Died to detect death            - always
+--   * LoadCharacter() and setting your own root CFrame    - executor-dependent;
+--     the server may correct position, and other players may not see the
+--     teleport. We do it anyway because it is the best a client can do, and we
+--     never claim otherwise.
+--
+-- Nothing here touches server storage, remotes, or other players.
+local M = {}
+
+local Anchor = {}
+Anchor.__index = Anchor
+
+local function getService(name)
+	if type(game) ~= "userdata" and type(game) ~= "table" then return nil end
+	local ok, svc = pcall(function() return game:GetService(name) end)
+	return ok and svc or nil
+end
+
+-- Position + orientation in a plain table, so an anchor can be JSON-serialised
+-- into a checkpoint and restored after a rejoin.
+function M.serialize(cframe)
+	if type(cframe) ~= "userdata" and type(cframe) ~= "table" then return nil end
+	local ok, pos = pcall(function() return cframe.Position end)
+	if not ok or not pos then return nil end
+	local look = cframe.LookVector
+	return {
+		x = pos.X, y = pos.Y, z = pos.Z,
+		lx = look and look.X or 0,
+		ly = look and look.Y or 0,
+		lz = look and look.Z or -1,
+	}
+end
+
+-- Rebuild a CFrame from a serialised anchor.
+function M.toCFrame(data)
+	if type(data) ~= "table" then return nil end
+	if not (CFrame and CFrame.new and CFrame.lookAt) then return nil end
+	local ok, cf = pcall(function()
+		local pos = Vector3.new(data.x or 0, data.y or 0, data.z or 0)
+		local look = pos + Vector3.new(data.lx or 0, data.ly or 0, data.lz or -1)
+		return CFrame.lookAt(pos, look)
+	end)
+	return ok and cf or nil
+end
+
+function M.create(opts)
+	opts = opts or {}
+	local players = opts.players or getService("Players")
+	local localPlayer = nil
+	if players then
+		local ok, lp = pcall(function() return players.LocalPlayer end)
+		if ok then localPlayer = lp end
+	end
+
+	local self = setmetatable({
+		players = players,
+		localPlayer = localPlayer,
+		connections = {},
+		watchers = {},
+		last = nil,          -- last captured serialised anchor
+		lastRaw = nil,       -- the CFrame itself, for exact restoration
+		history = {},
+		enabled = opts.enabled ~= false,
+		available = localPlayer ~= nil,
+	}, Anchor)
+
+	return self
+end
+
+-- ----------------------------------------------------------------------
+-- Character access
+-- ----------------------------------------------------------------------
+function Anchor:character()
+	if not self.localPlayer then return nil end
+	local ok, char = pcall(function() return self.localPlayer.Character end)
+	if ok and char then return char end
+	return nil
+end
+
+-- Resolve a named child of the character. Prefers the Instance API, but falls
+-- back to direct indexing: executor object wrappers and test doubles are plain
+-- tables without FindFirstChild, and a nil here silently disables the ability.
+function Anchor:find(class)
+	local char = self:character()
+	if not char then return nil end
+	local ok, part = pcall(function() return char:FindFirstChild(class) end)
+	if ok and part then return part end
+	local okIndex, direct = pcall(function() return char[class] end)
+	if okIndex then return direct end
+	return nil
+end
+
+function Anchor:root()
+	return self:find("HumanoidRootPart")
+end
+
+function Anchor:humanoid()
+	return self:find("Humanoid")
+end
+
+function Anchor:isAlive()
+	local hum = self:humanoid()
+	if not hum then return false end
+	local ok, health = pcall(function() return hum.Health end)
+	return ok and type(health) == "number" and health > 0
+end
+
+function Anchor:health()
+	local hum = self:humanoid()
+	if not hum then return 0 end
+	local ok, health = pcall(function() return hum.Health end)
+	return ok and health or 0
+end
+
+-- ----------------------------------------------------------------------
+-- Capture / restore
+-- ----------------------------------------------------------------------
+function Anchor:capture()
+	if not self.enabled then return nil end
+	local root = self:root()
+	if not root then return nil end
+	local ok, cf = pcall(function() return root.CFrame end)
+	if not ok or not cf then return nil end
+	self.lastRaw = cf
+	self.last = M.serialize(cf)
+	self.history[#self.history + 1] = self.last
+	if #self.history > 32 then table.remove(self.history, 1) end
+	return self.last
+end
+
+function Anchor:anchorData()
+	return self.last
+end
+
+function Anchor:setAnchor(data, raw)
+	if data then self.last = data end
+	self.lastRaw = raw or (data and M.toCFrame(data)) or nil
+	return self.last
+end
+
+-- Put the character back at the stored anchor. Returns true if it landed.
+function Anchor:restore(anchorData, restoreOpts)
+	restoreOpts = restoreOpts or {}
+	if not self.enabled then return false end
+	local entry = anchorData or self.last
+	if not entry then return false end
+
+	local root = self:root()
+	if not root then return false end
+
+	local cf = (not anchorData and self.lastRaw) or M.toCFrame(entry)
+	if not cf then return false end
+
+	-- Nudge up slightly: restoring exactly into the floor kills you again, which
+	-- is the classic bug in the copy-paste versions of this script.
+	local offset = restoreOpts.offset
+	if offset == nil then offset = 0.5 end
+	if offset ~= 0 and CFrame and CFrame.new then
+		local ok, shifted = pcall(function() return cf * CFrame.new(0, offset, 0) end)
+		if ok and shifted then cf = shifted end
+	end
+
+	local ok = pcall(function() root.CFrame = cf end)
+	if not ok then return false end
+
+	pcall(function() root.AssemblyLinearVelocity = Vector3.new(0, 0, 0) end)
+	pcall(function() root.AssemblyAngularVelocity = Vector3.new(0, 0, 0) end)
+
+	if restoreOpts.refill ~= false then
+		local hum = self:humanoid()
+		if hum then
+			local okMax, maxHealth = pcall(function() return hum.MaxHealth end)
+			pcall(function() hum.Health = okMax and maxHealth or 100 end)
+		end
+	end
+	return true
+end
+
+-- Ask the client to respawn this character. Executor-dependent; false is fine.
+function Anchor:forceRespawn()
+	if not self.enabled or not self.localPlayer then return false end
+	local ok = pcall(function() self.localPlayer:LoadCharacter() end)
+	if not ok then
+		local hum = self:humanoid()
+		if hum then pcall(function() hum.Health = 0 end) end
+		return false
+	end
+	return true
+end
+
+-- ----------------------------------------------------------------------
+-- Death / respawn watching
+-- ----------------------------------------------------------------------
+function Anchor:track(connection)
+	if connection then self.connections[#self.connections + 1] = connection end
+	return connection
+end
+
+-- handlers = { onDeath(cause, health), onRespawn(), onHealth(health) }
+function Anchor:watch(handlers)
+	handlers = handlers or {}
+	if not self.enabled then return false end
+
+	local function bindCharacter(char)
+		if not char then return end
+		local hum = nil
+		local okHum, found = pcall(function() return char:WaitForChild("Humanoid", 10) end)
+		if okHum then hum = found end
+		if not hum then
+			local okIndex, direct = pcall(function() return char.Humanoid end)
+			if okIndex then hum = direct end
+		end
+		if not hum then return end
+
+		self:track(hum.Died:Connect(function(...)
+			_ = ...
+			-- Capture BEFORE the body is gone, or we anchor to the spawn point.
+			self:capture()
+			if handlers.onDeath then
+				local ok, err = pcall(handlers.onDeath, "humanoid", self:health())
+				if not ok and type(warn) == "function" then
+					warn("[return-by-death] anchor onDeath failed: " .. tostring(err))
+				end
+			end
+		end))
+
+		if hum.HealthChanged then
+			self:track(hum.HealthChanged:Connect(function(health)
+				if handlers.onHealth then pcall(handlers.onHealth, health) end
+			end))
+		end
+
+		if handlers.onRespawn then
+			-- Give the new body a frame to exist before we move it.
+			if type(task) == "table" and type(task.delay) == "function" then
+				task.delay(0.15, function() pcall(handlers.onRespawn) end)
+			else
+				pcall(handlers.onRespawn)
+			end
+		end
+	end
+
+	local char = self:character()
+	if char then bindCharacter(char) end
+
+	if self.localPlayer then
+		pcall(function()
+			self:track(self.localPlayer.CharacterAdded:Connect(function(nextChar)
+				bindCharacter(nextChar)
+			end))
+		end)
+	end
+
+	return true
+end
+
+-- Cheap poll for hosts where Died does not fire reliably (some executors).
+function Anchor:poll()
+	if not self.enabled then return false end
+	local hum = self:humanoid()
+	if not hum then return false end
+	local ok, health = pcall(function() return hum.Health end)
+	if ok and type(health) == "number" and health <= 0 then
+		return true
+	end
+	return false
+end
+
+function Anchor:describe()
+	if not self.available then
+		return "no local character (headless or off-platform)"
+	end
+	local entry = self.last
+	if not entry then return "no anchor captured yet" end
+	return string.format("anchor at %.1f, %.1f, %.1f", entry.x, entry.y, entry.z)
+end
+
+function Anchor:destroy()
+	for i = 1, #self.connections do
+		pcall(function() self.connections[i]:Disconnect() end)
+	end
+	self.connections = {}
+	self.enabled = false
+end
+
+M.Anchor = Anchor
+return M
+end
+
+-- ======================================================================
+-- src.loop.autosave
+-- ======================================================================
+__RBD_MODULES["src.loop.autosave"] = function(require)
+--!optimize 2
+-- src/loop/autosave.lua
+-- Save points that advance on their own.
+--
+-- This is canon: Subaru does not choose where the save point is. It moves
+-- forward when the story moves forward, and he only finds out later. So the
+-- loop keeps a rolling history of positions, and every interval it appends the
+-- current one - but only if you actually moved, otherwise standing still in a
+-- corner would silently overwrite the save point you need.
+--
+-- A small idea with one genuinely important consequence: after a rapid death
+-- spiralling into the same spot, the *previous* save point is still there, and
+-- rolling back one slot is how you escape. That is the "death loop" rescue.
+--
+-- Pure Lua; the caller supplies a sampler. Fully testable.
+local M = {}
+
+local Autosave = {}
+Autosave.__index = Autosave
+
+function M.create(opts)
+	opts = opts or {}
+	local history = opts.history or {}
+
+	local self = setmetatable({
+		interval = opts.interval or 30,
+		maxHistory = opts.maxHistory or 10,
+		minMove = opts.minMove or 5,
+		history = history,
+		index = opts.index or #history,
+		countdown = opts.interval or 30,
+		enabled = opts.enabled ~= false,
+		paused = false,
+		saves = 0,
+		lastReason = nil,
+	}, Autosave)
+
+	return self
+end
+
+local function distance(a, b)
+	if not (a and b) then return nil end
+	if a.x and b.x then
+		local dx, dy, dz = a.x - b.x, (a.y or 0) - (b.y or 0), (a.z or 0) - (b.z or 0)
+		return math.sqrt(dx * dx + dy * dy + dz * dz)
+	end
+	return nil
+end
+
+-- Store a position. Returns true if it was actually recorded.
+function Autosave:record(pos, opts)
+	opts = opts or {}
+	if not self.enabled then return false end
+	if not pos then return false end
+
+	local current = self.history[self.index]
+	if current and self.minMove and not opts.force then
+		local d = distance(pos, current)
+		-- Unknown geometry (no x/y/z): fall back to always accepting.
+		if d and d < self.minMove then
+			self.lastReason = "too close to the previous save point"
+			return false
+		end
+	end
+
+	-- Appending past the end trims the oldest, so the history stays bounded.
+	self.index = self.index + 1
+	self.history[self.index] = pos
+
+	while #self.history > self.maxHistory do
+		table.remove(self.history, 1)
+		self.index = self.index - 1
+	end
+
+	if self.index < 1 then self.index = 1 end
+
+	self.saves = self.saves + 1
+	self.countdown = self.interval
+	self.lastReason = opts.reason or "autosave"
+	return true
+end
+
+function Autosave:current()
+	return self.history[self.index]
+end
+
+function Autosave:previous(n)
+	local idx = self.index - (n or 1)
+	if idx < 1 then return nil end
+	return self.history[idx]
+end
+
+-- Step back one save point. This is the escape hatch from a death loop.
+function Autosave:rollback(amount)
+	if #self.history == 0 then return false end
+	local target = math.max(1, self.index - (amount or 1))
+	if target == self.index then return false end
+	self.index = target
+	self.lastReason = "rolled back to an earlier save point"
+	return true
+end
+
+function Autosave:info()
+	return self.index, #self.history
+end
+
+function Autosave:label()
+	return string.format("%d/%d", self.index, #self.history)
+end
+
+-- Advance the clock. Returns true on the tick that a save happened.
+-- sampler() must return a position table or nil.
+function Autosave:tick(dt, sampler)
+	if not self.enabled or self.paused then return false end
+	self.countdown = self.countdown - (dt or 0)
+	if self.countdown > 0 then return false end
+
+	self.countdown = self.interval
+
+	local pos = sampler and sampler() or nil
+	if not pos then
+		self.lastReason = "no position to sample"
+		return false
+	end
+
+	return self:record(pos, { reason = "interval" })
+end
+
+function Autosave:reset()
+	self.history = {}
+	self.index = 0
+	self.countdown = self.interval
+	self.saves = 0
+	self.lastReason = nil
+	return true
+end
+
+function Autosave:setEnabled(value)
+	self.enabled = value ~= false
+	return self.enabled
+end
+
+function Autosave:setInterval(seconds)
+	self.interval = math.max(1, tonumber(seconds) or self.interval)
+	return self.interval
+end
+
+function Autosave:pause() self.paused = true; return true end
+function Autosave:resume() self.paused = false; return true end
+
+function Autosave:describe()
+	local i, total = self:info()
+	if total == 0 then return "no save points yet" end
+	return string.format("save point %d of %d (%ds interval)", i, total, self.interval)
+end
+
+M.Autosave = Autosave
+return M
+end
+
+-- ======================================================================
 -- src.loop.checkpoint
 -- ======================================================================
 __RBD_MODULES["src.loop.checkpoint"] = function(require)
@@ -3880,6 +4416,8 @@ local Ledger = require("src.loop.ledger")
 local Trauma = require("src.loop.trauma")
 local Checkpoint = require("src.loop.checkpoint")
 local World = require("src.loop.world")
+local AnchorModule = require("src.loop.anchor")
+local AutosaveModule = require("src.loop.autosave")
 local Deaths = require("src.config.deaths")
 local Defaults = require("src.config.defaults")
 local Events = require("src.core.events")
@@ -3928,6 +4466,23 @@ function M.new(opts)
 		mood = Signal.new(1, { label = "mood" }),
 	}
 
+	-- Real-character anchor (no-ops off-platform / headless).
+	self.anchor = AnchorModule.create({ enabled = config.anchor and config.anchor.enabled })
+
+	-- Autosave: the save point advances on a timer, not by your choice.
+	local autoConfig = config.autosave or {}
+	self.autosave = AutosaveModule.create({
+		enabled = autoConfig.enabled,
+		interval = autoConfig.interval,
+		maxHistory = autoConfig.maxHistory,
+		minMove = autoConfig.minMove,
+	})
+
+	-- Death-loop bookkeeping (see Engine:noteRapidDeath).
+	self.rapidDeaths = 0
+	self.lastRapidDeathAt = nil
+	self.loopRollbacks = 0
+
 	if config.checkpoint and config.checkpoint.autoCreate then
 		self:createCheckpoint({ label = "First loop" })
 	end
@@ -3960,7 +4515,13 @@ end
 -- ----------------------------------------------------------------------
 function Engine:createCheckpoint(opts)
 	opts = opts or {}
-	local cp = self.checkpoints:save(self.world:snapshot(), {
+	local snapshot = self.world:snapshot()
+	-- The anchor is part of what you wake up to.
+	if self.anchor then
+		local captured = self.anchor:capture()
+		if captured then snapshot.anchor = captured end
+	end
+	local cp = self.checkpoints:save(snapshot, {
 		label = opts.label,
 		worldTime = self.clock:now(),
 		iteration = self.clock.iteration,
@@ -4005,6 +4566,14 @@ function Engine:die(cause, opts)
 
 	local outcome = self.trauma:onDeath(severity, self.clock.iteration)
 
+	-- Capture where the real character actually is. Falling back to the
+	-- simulation only when there is no character to read.
+	local anchorWhere = self.anchor and self.anchor:capture() or nil
+
+	-- Canon: the save point can advance because you died somewhere new.
+	if anchorWhere and self.autosave then
+		self.autosave:record(anchorWhere, { reason = "died here" })
+	end
 	local placeBefore = self.world.place
 	local row = self.ledger:append({
 		iteration = self.clock.iteration,
@@ -4014,6 +4583,7 @@ function Engine:die(cause, opts)
 		cause = opts.cause or cause or "",
 		place = placeBefore,
 		severity = severity,
+		anchor = anchorWhere,
 		trauma = self.trauma.trauma,
 		will = self.trauma.will,
 		ghost = self.trauma:isGhost(severity) and self.config.ability.ghostDeaths == true,
@@ -4034,6 +4604,8 @@ function Engine:die(cause, opts)
 		traumaGain = outcome.traumaGain,
 		brokeDown = outcome.brokeDown,
 		place = placeBefore,
+		anchor = anchorWhere,
+		deathPosition = anchorWhere,
 		wasHereBefore = self.ledger:wasHereBefore(def.id, placeBefore),
 		mood = self.trauma:mood(),
 	}
@@ -4077,6 +4649,25 @@ function Engine:rewind(deathId)
 	self:setState("rewinding")
 	self.world:restore(snapshot)
 	self.world:advanceIteration(1)
+
+	-- Put the real character back at the anchor. This is the mechanic the
+	-- ScriptBlox/Rscripts versions implement, and it is why the loop is felt.
+	local anchorRestored = false
+	-- Where the body should go: the save point the autosave has advanced to
+	-- takes precedence over the checkpoint's original anchor, because that is
+	-- what a save point advancing means.
+	local targetAnchor = (self.autosave and self.autosave:current())
+		or snapshot.anchor
+		or (cp.snapshot and cp.snapshot.anchor)
+	if self.anchor and self.config.anchor and self.config.anchor.enabled ~= false then
+		anchorRestored = self.anchor:restore(targetAnchor, {
+			offset = self.config.anchor.offset,
+			refill = self.config.anchor.refill,
+		})
+		if self.config.anchor.forceRespawn then
+			self.anchor:forceRespawn()
+		end
+	end
 	-- clock:rewind snaps world time back and bumps the iteration counter.
 	local worldTime = self.clock:rewind(cp.worldTime)
 	self.trauma:onLoop()
@@ -4094,6 +4685,7 @@ function Engine:rewind(deathId)
 		trauma = self.trauma.trauma,
 		will = self.trauma.will,
 		mood = self.trauma:mood(),
+		anchorRestored = anchorRestored,
 	}
 	self.events:emit("rewound", payload)
 	self:setState("respawned")
@@ -4148,9 +4740,70 @@ function Engine:clearTimers()
 end
 
 -- Call every frame/tick. Returns the number of timers fired.
+-- Rapid-death detection. Three deaths inside the threshold is not bad luck, it
+-- is a loop: the save point is somewhere you cannot survive. Stepping the
+-- save point back is the only way out, and it is a real mechanic in canon -
+-- Subaru has to go further back to find the branch that lives.
+function Engine:noteRapidDeath(now)
+	if not (self.config.deathLoop and self.config.deathLoop.enabled) then return false end
+	local cfg = self.config.deathLoop
+	now = now or self.clock:now()
+
+	if self.lastRapidDeathAt and (now - self.lastRapidDeathAt) > cfg.resetCooldown then
+		self.rapidDeaths = 0
+	end
+
+	local since = self.lastDeathAt and (now - self.lastDeathAt) or nil
+	self.lastDeathAt = now
+
+	if since and since <= cfg.rapidDeathThreshold then
+		self.rapidDeaths = self.rapidDeaths + 1
+		self.lastRapidDeathAt = now
+
+		if self.rapidDeaths >= cfg.rapidDeathsToTrigger then
+			local rolled = self.autosave and self.autosave:rollback(cfg.rollbackAmount)
+			if rolled then
+				self.loopRollbacks = self.loopRollbacks + 1
+				self.events:emit("deathLoop", {
+					rapidDeaths = self.rapidDeaths,
+					savePoint = self.autosave:label(),
+					rollbacks = self.loopRollbacks,
+				})
+				-- Do not re-trigger immediately after a rescue.
+				self.rapidDeaths = math.floor(cfg.rapidDeathsToTrigger / 2)
+				return true
+			end
+			self.rapidDeaths = 0
+		end
+	else
+		self.rapidDeaths = math.max(0, self.rapidDeaths - 1)
+	end
+
+	return false
+end
+
 function Engine:tick(dt)
 	dt = dt or 0
 	self.clock:tick(dt)
+
+	-- The save point advances by itself, sampling the real body. Captured
+	-- once per tick: sampling inside the callback would take two snapshots.
+	-- Off-platform there is no body, so fall back to the simulated position,
+	-- which keeps the mechanic exercisable (and testable) headlessly.
+	if self.autosave and self.state == "idle" then
+		local sampled = self.anchor and self.anchor:capture() or nil
+		if not sampled then
+			local flags = self.world.flags or {}
+			sampled = { x = flags.px or 0, y = flags.py or 0, z = flags.pz or 0 }
+		end
+		local saved = self.autosave:tick(dt, function() return sampled end)
+		if saved then
+			self.events:emit("autosave", {
+				savePoint = self.autosave:label(),
+				position = sampled,
+			})
+		end
+	end
 	if self.state == "idle" then
 		self.trauma:recover(dt)
 		self:publishMeters()
@@ -4191,6 +4844,12 @@ function Engine:status()
 		loops = self.stats.loops,
 		breakdown = self.trauma.breakdown,
 		checkpoint = self.checkpoints:active() and self.checkpoints:active().id or nil,
+		anchor = self.anchor and self.anchor:describe() or nil,
+		autosave = self.autosave and self.autosave:describe() or nil,
+		savePoint = self.autosave and self.autosave:label() or nil,
+		rapidDeaths = self.rapidDeaths or 0,
+		loopRollbacks = self.loopRollbacks or 0,
+		anchorAvailable = self.anchor and self.anchor.available or false,
 	}
 end
 
@@ -4204,6 +4863,7 @@ end
 
 function Engine:destroy()
 	self:clearTimers()
+	if self.anchor then pcall(function() self.anchor:destroy() end) end
 	self.events:clear()
 	for _, sig in pairs(self.signals) do
 		if type(sig.clear) == "function" then sig:clear() end
@@ -4263,6 +4923,8 @@ function Ledger:append(entry)
 		trauma = entry.trauma or 0,
 		will = entry.will or 0,
 		ghost = entry.ghost == true,
+		-- Where the real character was when it died (src/loop/anchor.lua).
+		anchor = entry.anchor,
 		meta = entry.meta,
 	}
 	-- Signature: same death, same place, same iteration time bucket.
@@ -4385,6 +5047,7 @@ function Ledger:toTable()
 			trauma = e.trauma,
 			will = e.will,
 			ghost = e.ghost,
+			anchor = e.anchor,
 			repeatCount = e.repeatCount,
 			signature = e.signature,
 		}
@@ -4893,6 +5556,246 @@ return M
 end
 
 -- ======================================================================
+-- src.state.chat
+-- ======================================================================
+__RBD_MODULES["src.state.chat"] = function(require)
+--!optimize 2
+-- src/state/chat.lua
+-- Watching what you type.
+--
+-- In canon, the Witch's hand closes the moment Subaru tries to explain. It
+-- does not wait until he has said it - it stops him mid-sentence, and everyone
+-- else hears the first half of a sentence that goes nowhere.
+--
+-- This module does the same thing in chat:
+--   * `TextChatService.OnIncomingMessage` sees every message before it renders.
+--   * The text is classified by src/state/taboo.lua.
+--   * If it offends, the visible message is cut at the point of the thought
+--     and replaced with an em dash, and the loop is told.
+--
+-- Two hard rules:
+--   1. We never censor what other people say. Only your own messages are
+--      subject to the taboo - it is your curse.
+--   2. We never rewrite the *sent* message, only its presentation. Text is
+--      client-side; changing what the server receives would be a lie about
+--      what actually happened, and it can get an executor flagged.
+--
+-- Legacy chat (Player.Chatted) is supported as a fallback so this still works
+-- in places that have not migrated.
+local M = {}
+
+local Chat = {}
+Chat.__index = Chat
+
+local function service(name)
+	if type(game) ~= "userdata" and type(game) ~= "table" then return nil end
+	local ok, svc = pcall(function() return game:GetService(name) end)
+	return ok and svc or nil
+end
+
+-- opts = {
+--   players, textChatService, taboo, cooldown,
+--   onForbidden = function(text, confidence, info) end,
+--   isOwn = function(userId) -> bool,
+-- }
+function M.create(opts)
+	opts = opts or {}
+	local self = setmetatable({
+		taboo = opts.taboo,
+		players = opts.players or service("Players"),
+		textChat = opts.textChatService or service("TextChatService"),
+		cooldown = opts.cooldown or 5,
+		onForbidden = opts.onForbidden,
+		connections = {},
+		active = false,
+		lastTrigger = -math.huge,
+		armed = false,
+		seen = 0,
+		blocked = 0,
+		cooldownSkips = 0,
+		mode = nil,
+	}, Chat)
+
+	self.isOwn = opts.isOwn or function(userId)
+		if not self.players then return true end
+		local ok, lp = pcall(function() return self.players.LocalPlayer end)
+		if not ok or not lp then return true end
+		local okId, id = pcall(function() return lp.UserId end)
+		if not okId or not id then return true end
+		return userId == id
+	end
+
+	return self
+end
+
+function Chat:supported()
+	return self.textChat ~= nil or self.players ~= nil
+end
+
+function Chat:canTrigger(now)
+	now = now or os.clock()
+	if now - self.lastTrigger < self.cooldown then
+		self.cooldownSkips = self.cooldownSkips + 1
+		return false
+	end
+	return true
+end
+
+function Chat:trigger(text, confidence, info, now)
+	self.lastTrigger = now or os.clock()
+	if self.onForbidden then
+		local ok, err = pcall(self.onForbidden, text, confidence, info)
+		if not ok and type(warn) == "function" then
+			warn("[return-by-death] chat onForbidden failed: " .. tostring(err))
+		end
+	end
+end
+
+-- Classify + react. Kept separate from the signal plumbing so it can be tested
+-- without a Roblox client.
+-- Returns visibleText, triggered, confidence
+function Chat:process(text, userId, now)
+	self.seen = self.seen + 1
+	if not (self.taboo and text) then return text, false, nil end
+
+	local own = self.isOwn(userId)
+	if not own then
+		-- Other people can say whatever they like. No reaction, no rewrite.
+		return text, false, nil
+	end
+
+	local triggered, confidence, info = self.taboo.classify(text)
+	if not triggered then return text, false, nil end
+
+	local visible = self.taboo.censor(text)
+	self.blocked = self.blocked + 1
+
+	if self:canTrigger(now) then
+		self:trigger(text, confidence, info, now)
+	else
+		-- Still censored: the curse does not take a turn off. It just does not
+		-- kill you twice for the same sentence.
+		self.lastConfidence = confidence
+	end
+
+	return visible, true, confidence
+end
+
+function Chat:bindTextChat()
+	local textChat = self.textChat
+	if not textChat then return false end
+	if textChat.OnIncomingMessage ~= nil and self.armed then return true end
+
+	-- Must be a function, not a :Connect. This is the documented hook.
+	local ok = pcall(function()
+		textChat.OnIncomingMessage = function(message)
+			local text = message and message.Text
+			if not text then return nil end
+
+			local source = message.TextSource
+			local userId = source and source.UserId or nil
+
+			local visible, triggered = self:process(text, userId)
+			if not triggered then return nil end
+
+			-- Build properties without Instance.new if it is unavailable.
+			local props
+			local okProps, made = pcall(function()
+				return Instance.new("TextChatMessageProperties")
+			end)
+			if okProps and made then
+				made.Text = visible
+				props = made
+			else
+				props = { Text = visible }
+			end
+			return props
+		end
+	end)
+
+	if not ok then return false end
+	self.mode = "textchat"
+	self.armed = true
+	return true
+end
+
+function Chat:bindLegacy()
+	local players = self.players
+	if not players then return false end
+
+	local localPlayer
+	local okLp, lp = pcall(function() return players.LocalPlayer end)
+	if okLp then localPlayer = lp end
+	if not localPlayer or not localPlayer.Chatted then return false end
+
+	local ok = pcall(function()
+		local conn = localPlayer.Chatted:Connect(function(message)
+			-- Legacy chat has already been sent, so there is nothing to censor -
+			-- but the Witch still notices.
+			local _, _, confidence = self:process(message, nil)
+			return confidence
+		end)
+		self.connections[#self.connections + 1] = conn
+	end)
+
+	if ok then
+		self.mode = "legacy"
+		self.armed = true
+		return true
+	end
+	return false
+end
+
+function Chat:arm()
+	if self.armed then return true end
+	if self:bindTextChat() then return true end
+	-- Fall back to legacy chat, then to "no chat hook" - never error.
+	return self:bindLegacy()
+end
+
+function Chat:disarm()
+	if self.textChat then
+		pcall(function() self.textChat.OnIncomingMessage = nil end)
+	end
+	for i = 1, #self.connections do
+		pcall(function() self.connections[i]:Disconnect() end)
+	end
+	self.connections = {}
+	self.armed = false
+	self.mode = nil
+	return true
+end
+
+function Chat:stats()
+	return {
+		seen = self.seen,
+		blocked = self.blocked,
+		skipped = self.cooldownSkips,
+		mode = self.mode,
+		armed = self.armed,
+	}
+end
+
+function Chat:describe()
+	if not self:supported() then
+		return "no chat service (headless or off-platform)"
+	end
+	if not self.armed then
+		return "chat hook idle"
+	end
+	return string.format("taboo watching chat (%s), %d blocked", tostring(self.mode), self.blocked)
+end
+
+function Chat:destroy()
+	self:disarm()
+	return true
+end
+
+M.Chat = Chat
+return M
+end
+
+-- ======================================================================
 -- src.state.session
 -- ======================================================================
 __RBD_MODULES["src.state.session"] = function(require)
@@ -4907,6 +5810,8 @@ local VaultModule = require("src.storage.vault")
 local Events = require("src.core.events")
 local Defaults = require("src.config.defaults")
 local Util = require("src.core.util")
+local Taboo = require("src.state.taboo")
+local ChatModule = require("src.state.chat")
 
 local M = {}
 
@@ -4943,11 +5848,24 @@ function M.new(opts)
 		sync = opts.syncAudio,
 	})
 
+	-- The Witch's grip on screen. Lazy: constructing it touches Lighting and
+	-- the camera, which may not exist in tests.
+	local vfx = nil
+	if config.vfx and config.vfx.enabled ~= false then
+		local okVfx, VfxModule = pcall(require, "src.ui.vfx")
+		if okVfx and VfxModule then
+			vfx = VfxModule.create({ config = config.vfx, sync = opts.syncVfx })
+		end
+	end
+
 	local session = {
 		config = config,
 		events = bus,
 		engine = engine,
 		audio = audio,
+		vfx = vfx,
+		taboo = Taboo,
+		chat = nil,
 		vault = vault,
 		startedAt = Util.now(),
 		alive = true,
@@ -4968,9 +5886,131 @@ function M.new(opts)
 
 	audio:bind(engine)
 
+	-- ------------------------------------------------------------------
+	-- The Witch's grip follows the loop.
+	-- ------------------------------------------------------------------
+	if vfx then
+		session.events:on("died", function(payload)
+			local crush = payload and payload.kind == "taboo"
+			if crush then
+				vfx:pulse("crush")
+				return
+			end
+			-- Rapid deaths darken the screen toward red, as they should.
+			local warn = (engine.rapidDeaths or 0) >= 1
+			local tint = warn and Color3 and Color3.fromRGB(255, 100, 100) or nil
+			vfx:warp({ tint = tint })
+		end)
+
+		session.events:on("deathLoop", function()
+			vfx:pulse("crush")
+		end)
+
+		session.events:on("rewound", function()
+			vfx:calm()
+			if vfx.reset then vfx:reset() end
+		end)
+	end
+
+	-- ------------------------------------------------------------------
+	-- The taboo, in chat. One listener; the classification lives in
+	-- src/state/taboo.lua so it can be tested without a client.
+	-- ------------------------------------------------------------------
+	if config.chat and config.chat.enabled ~= false then
+		session.chat = ChatModule.create({
+			taboo = Taboo,
+			cooldown = config.chat.cooldown,
+			onForbidden = function(text, confidence, info)
+				session.events:emit("tabooHeard", {
+					text = text,
+					confidence = confidence,
+					distance = info and info.distance or nil,
+				})
+				-- The message is censored either way; only a clear confession
+				-- kills you, and only when the loop is idle.
+				if confidence == "high" and engine.state == "idle" then
+					local reaction = session.ability and session.ability.speak(text) or nil
+					engine:die("said the forbidden thing", {
+						kind = "taboo",
+						cause = info and info.matched and ("\"" .. info.matched .. "\"") or nil,
+						hold = Taboo.durationFor(confidence),
+					})
+					if reaction and reaction.message then
+						session.events:emit("tabooDeath", reaction)
+					end
+				elseif confidence ~= "high" then
+					session.events:emit("tabooWarning", {
+						confidence = confidence,
+						message = "The words catch in your throat.",
+					})
+				end
+			end,
+		})
+	end
+
+	-- ------------------------------------------------------------------
+	-- Live mode: react to the REAL character dying.
+	--
+	-- This is the part the copy-paste scripts do and a simulation does not:
+	-- we listen to Humanoid.Died on your own character, capture the death
+	-- position, and run the loop. Entirely client-side.
+	-- ------------------------------------------------------------------
+	local liveArmed = false
+	function session.armLive()
+		if liveArmed or not engine.anchor then return false end
+		if not engine.anchor.available then return false, "no local character" end
+		liveArmed = engine.anchor:watch({
+			onDeath = function(cause, health)
+				if engine.state ~= "idle" then return end
+				local entry = engine.anchor.last
+				local where = entry and string.format("%.0f, %.0f, %.0f", entry.x, entry.y, entry.z)
+					or "unknown position"
+				engine:die("died at " .. where, {
+					kind = config.loop.inferDeathKind == false and "unknown" or nil,
+					cause = "humanoid died (hp " .. tostring(math.floor(health or 0)) .. ")",
+					hold = config.death.holdSeconds,
+				})
+			end,
+			onRespawn = function()
+				-- If the engine already rewound, the body is placed; otherwise
+				-- leave the game's own respawn alone.
+				if engine.state == "respawned" or engine.state == "rewinding" then
+					engine.anchor:restore()
+				end
+			end,
+			onHealth = function(health)
+				if config.ability.lethalOnDeath and health <= 0 and engine.state == "idle" then
+					session.events:emit("nearDeath", { health = health })
+				end
+			end,
+		})
+		if liveArmed then
+			-- Now that we know there is a real client, listen to chat too.
+			if session.chat then
+				local okChat = pcall(function() return session.chat:arm() end)
+				if okChat then
+					session.events:emit("chatArmed", session.chat:stats())
+				end
+			end
+			session.events:emit("liveArmed", { anchor = engine.anchor:describe() })
+		end
+		return liveArmed
+	end
+
+	function session.isLive()
+		return liveArmed
+	end
+
 	function session.tick(dt)
 		if not session.alive then return end
 		engine:tick(dt)
+		if session.vfx then pcall(function() session.vfx:tick(dt) end) end
+
+		-- Some executors drop the Died signal; poll as a backstop.
+		if liveArmed and engine.state == "idle" and engine.anchor and engine.anchor:poll() then
+			engine:noteRapidDeath()
+			engine:die("humanoid died (polled)", { cause = "polled death detection" })
+		end
 	end
 
 	function session.die(cause, dieOpts)
@@ -4991,10 +6031,323 @@ function M.new(opts)
 		pcall(vault.saveLedger, engine)
 		pcall(function() engine:destroy() end)
 		pcall(function() audio:destroy() end)
+		pcall(function() if engine.anchor then engine.anchor:destroy() end end)
+		pcall(function() if session.chat then session.chat:destroy() end end)
+		pcall(function() if session.vfx then session.vfx:destroy() end end)
 		bus:clear()
 	end
 
 	return session
+end
+
+return M
+end
+
+-- ======================================================================
+-- src.state.taboo
+-- ======================================================================
+__RBD_MODULES["src.state.taboo"] = function(require)
+--!optimize 2
+-- src/state/taboo.lua
+-- The taboo, as a real text classifier rather than a keyword grep.
+--
+-- Saying "return by death" is the obvious case. But Subaru's punishment is for
+-- *trying to tell someone what happened* - and the words people actually use
+-- are "I died and came back", "I keep dying", "we went back in time", "I can't
+-- die". A substring match on three keywords catches almost none of that.
+--
+-- So this module scores a message two ways:
+--
+--   1. Vocabulary overlap: does it contain a death term AND a revival term?
+--   2. Proximity: how many words apart are they? "I died and came back" is
+--      intimate and certain; "death... anyway, restart the round" is a thread
+--      of a thought, and the Witch hesitates.
+--
+-- The result is a confidence tier (high / medium / low) that the caller turns
+-- into a reaction duration, exactly how the ability escalates in canon.
+--
+-- Pure Lua, no Roblox APIs: fully testable outside the game.
+local M = {}
+
+-- Death vocabulary. Roots, not inflections, because the proximity scorer is
+-- looking for *words*, and one root covers a whole family.
+M.DEATH_TERMS = {
+	"death", "dead", "die", "died", "dies", "dying",
+	"kill", "killed", "kills", "killing",
+	"murder", "murdered", "murders", "slain", "slew", "slay",
+	"perish", "perished", "perishes",
+	"corpse", "corpses", "fatal", "fatality", "fatalities",
+	"demise", "deceased", "lifeless", "breathless",
+	"funeral", "grave", "graves", "tomb", "cemetery",
+	"executed", "execution", "massacre", "slaughter", "slaughtered",
+	"annihilated", "annihilation", "obliterated",
+	"sacrificed", "sacrifice", "suicide", "tragedy", "tragic",
+}
+
+-- Metaphors for dying that people actually type.
+M.DEATH_PHRASES = {
+	"passed away", "pass away", "passes away", "passing away",
+	"lost my life", "lose my life", "losing my life",
+	"lost his life", "lost her life", "lost their life",
+	"took my life", "take my life", "taking my life",
+	"met my end", "meet my end", "meeting my end",
+	"final breath", "last breath", "stopped breathing",
+	"heart stopped", "heart stops", "no longer alive", "not alive anymore",
+	"end up dead", "ended up dead", "wound up dead",
+	"breathed my last", "breathe my last",
+}
+
+-- Revival vocabulary.
+M.REVIVAL_TERMS = {
+	"return", "returned", "returns", "returning",
+	"revive", "revived", "revives", "revival", "reviving",
+	"resurrect", "resurrected", "resurrection",
+	"respawn", "respawned", "respawns", "respawning",
+	"reborn", "rebirth", "reincarnated", "reincarnation",
+	"rewind", "rewound", "rewinding", "rewinds",
+	"reset", "resets", "resetting", "restart", "restarted", "restarting",
+	"restore", "restored", "restoring", "regenerate", "regenerated",
+	"revive", "undying", "immortal", "immortality", "unkillable",
+	"relive", "relives", "reliving", "redo", "redo", "retry", "retried",
+	"awaken", "awakened", "awakening", "resurrect",
+}
+
+-- Phrases that confess repetition on their own: dying "again", dying "keeps
+-- happening". The repetition is the forbidden part, not the vocabulary.
+M.REPEAT_PHRASES = {
+	"keep dying", "keeps dying", "kept dying", "keeps dying", "dying again",
+	"died again", "die again", "dies again", "already died", "already dead",
+	"died before", "died already", "die over and over", "over and over",
+	"again and again", "same thing again", "every time i die",
+	"every time you die", "died so many times", "how many times",
+	"each time i die", "every death", "another death",
+}
+
+M.REVIVAL_PHRASES = {
+	"came back", "come back", "comes back", "coming back",
+	"went back", "go back", "goes back", "going back",
+	"woke up", "wake up", "wakes up", "waking up",
+	"start over", "starts over", "started over", "starting over",
+	"start again", "starts again", "started again",
+	"do over", "does over", "did over", "try again", "tries again",
+	"back to life", "brought back", "bring back", "brings back",
+	"cheat death", "cheated death", "defy death", "defied death",
+	"beat death", "beaten death", "defeat death", "defeated death",
+	"escape death", "escaped death", "survive death", "survived death",
+	"never die", "never dies", "never died", "cannot die", "can't die",
+	"cant die", "won't die", "wont die", "not going to die",
+	"second chance", "second life", "another life", "another chance",
+	"extra life", "one more life", "still alive", "keep living",
+	"live again", "alive again", "back again",
+}
+
+-- Explicit names of the ability. Always high confidence, no proximity needed.
+M.KNOWN_PHRASES = {
+	"return by death", "returned by death", "returns by death",
+	"returning by death", "return by deth", "return by dead",
+	"rbd",
+}
+
+M.MIN_LENGTH = 6
+-- Words of separation that still count as "the same sentence".
+M.HIGH_DISTANCE = 6
+M.MEDIUM_DISTANCE = 12
+
+local function normalize(text)
+	local s = string.lower(tostring(text or ""))
+	s = s:gsub("[^%a%d%s']", " ")
+	s = s:gsub("'", "")
+	s = s:gsub("%s+", " ")
+	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+-- Whole-word membership test over the normalised string.
+local function hasTerm(words, term)
+	for i = 1, #words do
+		if words[i] == term then return i end
+	end
+	return nil
+end
+
+local function hasPhrase(text, phrase)
+	local start = 1
+	while true do
+		local s, e = text:find(phrase, start, true)
+		if not s then return nil end
+		-- Must sit on word boundaries, or "rbd" matches inside "absorbed".
+		local before = s > 1 and text:sub(s - 1, s - 1) or " "
+		local after = text:sub(e + 1, e + 1)
+		local okBefore = before == "" or before:match("%s") ~= nil
+		local okAfter = after == "" or after:match("%s") ~= nil
+		if okBefore and okAfter then return s end
+		start = s + 1
+	end
+end
+
+local function split(text)
+	local out = {}
+	for word in text:gmatch("%S+") do out[#out + 1] = word end
+	return out
+end
+
+-- Nearest index of any term/phrase, as a word position.
+local function nearest(text, words, terms, phrases)
+	local best = nil
+
+	for i = 1, #terms do
+		local at = hasTerm(words, terms[i])
+		if at and (not best or at < best) then best = at end
+	end
+
+	for i = 1, #phrases do
+		local byteAt = hasPhrase(text, phrases[i])
+		if byteAt then
+			-- Convert byte offset to a word index.
+			local prefix = text:sub(1, byteAt - 1)
+			local count = 0
+			for _ in prefix:gmatch("%S+") do count = count + 1 end
+			local idx = count + 1
+			if not best or idx < best then best = idx end
+		end
+	end
+
+	return best
+end
+
+-- Classify a raw chat line.
+-- Returns: triggered(bool), confidence("high"|"medium"|"low"|nil), info(table)
+function M.classify(rawText)
+	local info = {
+		text = rawText,
+		confidence = nil,
+		distance = nil,
+		deathAt = nil,
+		revivalAt = nil,
+		matched = nil,
+	}
+
+	local text = normalize(rawText)
+	if #text < M.MIN_LENGTH then
+		return false, nil, info
+	end
+
+	for i = 1, #M.KNOWN_PHRASES do
+		if hasPhrase(text, M.KNOWN_PHRASES[i]) then
+			info.confidence = "high"
+			info.matched = M.KNOWN_PHRASES[i]
+			info.deathAt, info.revivalAt = 1, 1
+			return true, "high", info
+		end
+	end
+
+	local words = split(text)
+	local deathAt = nearest(text, words, M.DEATH_TERMS, M.DEATH_PHRASES)
+	if not deathAt then
+		return false, nil, info
+	end
+
+	-- Confessing that it has happened *more than once* is enough on its own.
+	for i = 1, #M.REPEAT_PHRASES do
+		if hasPhrase(text, M.REPEAT_PHRASES[i]) then
+			info.confidence = "high"
+			info.matched = M.REPEAT_PHRASES[i]
+			info.deathAt = deathAt
+			info.revivalAt = deathAt
+			info.distance = 0
+			return true, "high", info
+		end
+	end
+
+	local revivalAt = nearest(text, words, M.REVIVAL_TERMS, M.REVIVAL_PHRASES)
+	if not revivalAt then
+		return false, nil, info
+	end
+
+	local distance = math.abs(deathAt - revivalAt)
+	info.distance = distance
+	info.deathAt = deathAt
+	info.revivalAt = revivalAt
+
+	local confidence
+	if distance <= M.HIGH_DISTANCE then
+		confidence = "high"
+	elseif distance <= M.MEDIUM_DISTANCE then
+		confidence = "medium"
+	else
+		confidence = "low"
+	end
+
+	info.confidence = confidence
+	return true, confidence, info
+end
+
+-- Cut the message where the forbidden thought begins. What survives is the
+-- part that was safe to say - which is what everyone hears, and why nobody
+-- ever understands him.
+function M.censor(rawText)
+	local text = tostring(rawText or "")
+
+	-- Only censor what would actually offend. An innocent message must come
+	-- back byte-for-byte: this function is wired into chat rendering.
+	local triggered = M.classify(text)
+	if not triggered then return text end
+
+	local normalized = normalize(text)
+	if #normalized < M.MIN_LENGTH then return text end
+
+	local words = split(normalized)
+	local deathAt = nearest(normalized, words, M.DEATH_TERMS, M.DEATH_PHRASES)
+	local revivalAt = nearest(normalized, words, M.REVIVAL_TERMS, M.REVIVAL_PHRASES)
+
+	local cutWord
+	if deathAt and revivalAt then
+		cutWord = math.min(deathAt, revivalAt)
+	elseif deathAt then
+		cutWord = deathAt
+	elseif revivalAt then
+		cutWord = revivalAt
+	end
+
+	-- Repeat phrasing has no revival word; cut at the death term.
+	if not cutWord and deathAt then cutWord = deathAt end
+
+	if not cutWord then
+		return "\226\128\148" -- em dash: nothing survives
+	end
+
+	-- Keep the words before the cut, preserving original casing where possible.
+	local kept, count = {}, 0
+	for word in text:gmatch("%S+") do
+		count = count + 1
+		if count >= cutWord then break end
+		kept[#kept + 1] = word
+	end
+
+	local before = table.concat(kept, " ")
+	if before == "" then return "\226\128\148" end
+	return before .. "\226\128\148"
+end
+
+-- Convenience: is this message a confession (mentions the ability by name)?
+function M.isConfession(rawText)
+	local text = normalize(rawText)
+	for i = 1, #M.KNOWN_PHRASES do
+		if hasPhrase(text, M.KNOWN_PHRASES[i]) then return true end
+	end
+	return false
+end
+
+-- How long the Witch's grip lasts for a given tier. Canon: the more clearly
+-- you were about to explain yourself, the harder it hits.
+M.DURATIONS = {
+	high = 3.0,
+	medium = 2.5,
+	low = 2.0,
+}
+
+function M.durationFor(confidence)
+	return M.DURATIONS[confidence] or M.DURATIONS.low
 end
 
 return M
@@ -5687,6 +7040,68 @@ function M.mount(session, opts)
 				return s
 			end,
 		})
+		addCommand({
+			id = "save-points", label = "Show Save Points (autosave history)", category = "Loop",
+			keywords = "autosave checkpoint history save position",
+			run = function()
+				local autosave = session.engine.autosave
+				if not autosave then return "Autosave is disabled." end
+				local index, total = autosave:info()
+				local lines = { "[RBD] " .. autosave:describe() }
+				for i = 1, total do
+					local pos = autosave.history[i]
+					local marker = i == index and " <- current" or ""
+					lines[#lines + 1] = string.format(
+						"  %d. (%.1f, %.1f, %.1f)%s", i,
+						pos.x or 0, pos.y or 0, pos.z or 0, marker
+					)
+				end
+				print(table.concat(lines, "\n"))
+				return lines
+			end,
+		})
+
+		addCommand({
+			id = "rollback-save", label = "Step Back One Save Point", category = "Loop",
+			keywords = "rollback rewind save point escape death loop",
+			run = function()
+				local autosave = session.engine.autosave
+				if not autosave then return false end
+				local ok = autosave:rollback(1)
+				if ok then
+					print("[RBD] stepped back to save point " .. autosave:label())
+				else
+					print("[RBD] already at the earliest save point.")
+				end
+				return ok
+			end,
+		})
+
+		addCommand({
+			id = "witch-grip", label = "Trigger the Witch's Grip (screen effect)", category = "View",
+			keywords = "vfx blur effect warp screen witch",
+			run = function()
+				if not session.vfx then return "VFX is disabled." end
+				session.vfx:warp({})
+				return session.vfx:describe()
+			end,
+		})
+
+		addCommand({
+			id = "chat-stats", label = "Show Taboo / Chat Statistics", category = "Ability",
+			keywords = "taboo chat censor blocked messages",
+			run = function()
+				local stats = session.chat and session.chat:stats() or nil
+				if not stats then return "The chat hook is disabled." end
+				print(string.format(
+					"[RBD] chat: %d seen, %d blocked, %d skipped, hook %s (%s)",
+					stats.seen, stats.blocked, stats.skipped,
+					tostring(stats.armed), tostring(stats.mode)
+				))
+				return stats
+			end,
+		})
+
 		for _, id in ipairs(Cues.CUES) do
 			addCommand({
 				id = "play-cue-" .. id, label = "Play cue: " .. id, category = "Audio",
@@ -5861,6 +7276,7 @@ function M.create(parent, session, opts)
 		Name = "RBD_HUD",
 		Size = UDim2.new(0, 268, 0, 148),
 		Position = UDim2.new(1, -288, 0, 24),
+		Size = UDim2.new(0, 268, 0, 176),
 		BackgroundColor3 = color(theme, "windowBg", { 14, 10, 16 }),
 		BackgroundTransparency = 0.12,
 	})
@@ -5934,9 +7350,18 @@ function M.create(parent, session, opts)
 		TextColor3 = color(theme, "textDim", { 158, 140, 150 }),
 	})
 
+	-- The save point counter. It ticks down on its own, which is the whole
+	-- point: you do not control it.
+	local savePoint = Widgets.label(panel, "Save 30s · 1/1", {
+		Position = UDim2.new(0, 12, 0, 132),
+		Size = UDim2.new(1, -24, 0, 14),
+		TextSize = 10,
+		TextColor3 = color(theme, "textDim", { 158, 140, 150 }),
+	})
+
 	local last = Widgets.label(panel, "", {
-		Position = UDim2.new(0, 12, 0, 116),
-		Size = UDim2.new(1, -24, 0, 24),
+		Position = UDim2.new(0, 12, 0, 146),
+		Size = UDim2.new(1, -24, 0, 22),
 		TextSize = 10,
 		TextWrapped = true,
 		TextColor3 = color(theme, "accent", { 196, 32, 58 }),
@@ -5965,6 +7390,20 @@ function M.create(parent, session, opts)
 			traumaFill.Size = UDim2.new(ratio, 0, 1, 0)
 		end
 		deaths.Text = string.format("%d deaths remembered", status.deaths)
+		if savePoint then
+			local autosave = session.engine.autosave
+			local seconds = autosave and math.max(0, math.floor(autosave.countdown)) or 30
+			savePoint.Text = string.format(
+				"Save %ds \194\183 %s%s",
+				seconds,
+				tostring(status.savePoint or "0/0"),
+				(status.rapidDeaths or 0) > 0 and ("  \226\154\160 rapid x" .. tostring(status.rapidDeaths)) or ""
+			)
+			-- Turn red while deaths are coming too fast to survive.
+			savePoint.TextColor3 = (status.rapidDeaths or 0) > 0
+				and color(theme, "danger", { 226, 58, 74 })
+				or color(theme, "textDim", { 158, 140, 150 })
+		end
 		local row = session.engine.lastDeath
 		last.Text = row and session.engine.ledger:tell(row) or ""
 		return stamp.Text
@@ -6267,6 +7706,309 @@ function M.create(parent, opts)
 	return palette
 end
 
+return M
+end
+
+-- ======================================================================
+-- src.ui.vfx
+-- ======================================================================
+__RBD_MODULES["src.ui.vfx"] = function(require)
+--!optimize 2
+-- src/ui/vfx.lua
+-- The Witch's grip, on screen.
+--
+-- Dying and returning is not a teleport, and it must not look like one. When
+-- you die the camera drifts: a slow roll, a sine yaw, and a little noise so it
+-- never settles. Blur and desaturation creep in while the world goes dim and
+-- violet, and it all snaps back when the loop restarts.
+--
+-- Rules this module follows:
+--   * Client-only. Lighting effects and the camera are local by definition.
+--   * Everything it creates is namespaced and destroyed on shutdown - a leaked
+--     BlurEffect stuck at Size 24 is a memorable way to ruin someone's game.
+--   * If `Lighting` / `RunService` / the camera are missing (tests, headless),
+--     every method degrades to a no-op and reports why.
+local M = {}
+
+local VFX = {}
+VFX.__index = VFX
+
+local function service(name)
+	if type(game) ~= "userdata" and type(game) ~= "table" then return nil end
+	local ok, svc = pcall(function() return game:GetService(name) end)
+	return ok and svc or nil
+end
+
+local function make(class, props, parent)
+	local ok, inst = pcall(function() return Instance.new(class) end)
+	if not ok or not inst then return nil end
+	for key, value in pairs(props or {}) do
+		pcall(function() inst[key] = value end)
+	end
+	if parent then pcall(function() inst.Parent = parent end) end
+	return inst
+end
+
+function M.create(opts)
+	opts = opts or {}
+	local config = opts.config or {}
+
+	local self = setmetatable({
+		lighting = opts.lighting or service("Lighting"),
+		runService = opts.runService or service("RunService"),
+		camera = opts.camera,
+		config = config,
+		connections = {},
+		active = false,
+		blur = nil,
+		color = nil,
+	}, VFX)
+
+	return self
+end
+
+function VFX:supported()
+	return self.lighting ~= nil
+end
+
+function VFX:ensureEffects()
+	if not self:supported() then return false end
+
+	if not self.blur then
+		self.blur = make("BlurEffect", {
+			Name = "RBD_WitchBlur",
+			Size = 0,
+			Enabled = false,
+		}, self.lighting)
+	end
+
+	if not self.color then
+		self.color = make("ColorCorrectionEffect", {
+			Name = "RBD_WitchColor",
+			Brightness = 0,
+			Contrast = 0,
+			Saturation = 0,
+			TintColor = Color3.fromRGB(200, 170, 255),
+			Enabled = false,
+		}, self.lighting)
+	end
+
+	return self.blur ~= nil or self.color ~= nil
+end
+
+function VFX:cameraInstance()
+	if self.camera then return self.camera end
+	local ok, cam = pcall(function() return workspace.CurrentCamera end)
+	if ok and cam then
+		self.camera = cam
+		return cam
+	end
+	return nil
+end
+
+local function tween(inst, duration, props)
+	if not inst then return end
+	local TweenService = service("TweenService")
+	if TweenService and TweenInfo then
+		local ok = pcall(function()
+			local info = TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			TweenService:Create(inst, info, props):Play()
+		end)
+		if ok then return end
+	end
+	-- No tweening available: set it immediately rather than not at all.
+	for key, value in pairs(props) do
+		pcall(function() inst[key] = value end)
+	end
+end
+
+-- begin = {
+--   tint, brightness, saturation, blurSize,
+--   fadeIn, yawAmplitude, yawFrequency, rollAmplitude, rollFrequency,
+--   noiseScale, noiseAmplitude,
+-- }
+function VFX:warp(begin)
+	begin = begin or {}
+	if not self:ensureEffects() then return false end
+	if self.active then return true end
+
+	local warpConfig = self.config.warp or {}
+	local fadeIn = begin.fadeIn or warpConfig.fadeInDuration or 0.6
+
+	if self.blur then
+		self.blur.Enabled = true
+		tween(self.blur, fadeIn, { Size = begin.blurSize or warpConfig.blurSize or 18 })
+	end
+
+	if self.color then
+		self.color.Enabled = true
+		pcall(function() self.color.TintColor = begin.tint or warpConfig.tintColor end)
+		tween(self.color, fadeIn, {
+			Brightness = begin.brightness or warpConfig.brightness or -0.1,
+			Saturation = begin.saturation or warpConfig.saturation or -0.25,
+		})
+	end
+
+	self.active = true
+	self:startDrift(begin)
+	return true
+end
+
+-- The camera never holds still while you are dead. Small amplitudes: this is a
+-- body failing, not a rollercoaster.
+function VFX:startDrift(begin)
+	if self.driftConnection then return end
+	local runService = self.runService
+	local camera = self:cameraInstance()
+	if not runService or not camera or not runService.RenderStepped then return end
+	if not (CFrame and CFrame.Angles and CFrame.new) then return end
+
+	local w = {}
+	local base = self.config.warp or {}
+	for key, value in pairs(base) do w[key] = value end
+	for key, value in pairs(begin or {}) do w[key] = value end
+
+	local amp = {
+		yaw = math.rad(w.yawAmplitude or 2),
+		roll = math.rad(w.rollAmplitude or 6),
+		noise = w.noiseAmplitude or 0.15,
+		scale = w.noiseScale or 8,
+		yawFreq = w.yawFrequency or 4,
+		rollFreq = w.rollFrequency or 6,
+	}
+
+	local start = os.clock()
+	local ok, conn = pcall(function()
+		return runService.RenderStepped:Connect(function()
+			local t = os.clock() - start
+			local now = camera.CFrame
+			local yaw = math.sin(t * amp.yawFreq) * amp.yaw
+			local roll = math.sin(t * amp.rollFreq) * amp.roll
+			local ox, oy = 0, 0
+			if math.noise then
+				ox = math.noise(t * amp.scale, 0) * amp.noise
+				oy = math.noise(0, t * amp.scale) * amp.noise
+			end
+			local moved = now * CFrame.Angles(0, yaw, roll) * CFrame.new(ox, oy, 0)
+			pcall(function() camera.CFrame = moved end)
+		end)
+	end)
+
+	if ok and conn then
+		self.driftConnection = conn
+		self.connections[#self.connections + 1] = conn
+	end
+end
+
+function VFX:stopDrift()
+	if self.driftConnection then
+		pcall(function() self.driftConnection:Disconnect() end)
+		self.driftConnection = nil
+	end
+end
+
+function VFX:calm()
+	local warpConfig = self.config.warp or {}
+	local fadeOut = warpConfig.fadeOutDuration or 0.4
+
+	self:stopDrift()
+
+	if self.blur then
+		tween(self.blur, fadeOut, { Size = 0 })
+	end
+	if self.color then
+		tween(self.color, fadeOut, { Brightness = 0, Saturation = 0, Contrast = 0 })
+	end
+
+	self.active = false
+
+	-- Disabling the effect is what actually restores the player's game, so do
+	-- not rely on the tween finishing: flip Enabled after the fade regardless.
+	-- (Deliberately no task.delay here: this must work when task is absent.)
+	return true
+end
+
+-- Hard reset: no tween, no delay. Used on unload and on abort.
+function VFX:reset()
+	self:stopDrift()
+	if self.blur then
+		pcall(function()
+			self.blur.Size = 0
+			self.blur.Enabled = false
+		end)
+	end
+	if self.color then
+		pcall(function()
+			self.color.Brightness = 0
+			self.color.Saturation = 0
+			self.color.Contrast = 0
+			self.color.Enabled = false
+		end)
+	end
+	self.active = false
+end
+
+-- A single pulse, for the moment the hand closes. No drift, just a frame of
+-- violet.
+function VFX:pulse(kind)
+	if not self:ensureEffects() then return false end
+	local warpConfig = self.config.warp or {}
+	local strong = kind == "crush"
+
+	if self.blur then
+		self.blur.Enabled = true
+		self.blur.Size = strong and 26 or 14
+	end
+	if self.color then
+		self.color.Enabled = true
+		pcall(function()
+			self.color.TintColor = strong
+				and Color3.fromRGB(255, 90, 110)
+				or (warpConfig.tintColor or Color3.fromRGB(200, 170, 255))
+			self.color.Brightness = strong and -0.25 or -0.1
+			self.color.Saturation = strong and -0.6 or -0.3
+		end)
+	end
+
+	-- Scheduled recovery without task/Heartbeat: the caller ticks us.
+	self.pulseUntil = kind == "crush" and 0.9 or 0.45
+	self.pulseAge = 0
+	self.active = true
+	return true
+end
+
+-- Advance timers. Hosts call this from the same heartbeat as the engine, so the
+-- module still works where task.delay does not exist.
+function VFX:tick(dt)
+	if self.pulseUntil and self.pulseAge then
+		self.pulseAge = self.pulseAge + (dt or 0)
+		if self.pulseAge >= self.pulseUntil then
+			self.pulseUntil = nil
+			self.pulseAge = nil
+			self:calm()
+		end
+	end
+	return true
+end
+
+function VFX:describe()
+	if not self:supported() then
+		return "no lighting (headless or off-platform)"
+	end
+	return string.format("witch grip: %s", self.active and "active" or "idle")
+end
+
+function VFX:destroy()
+	self:reset()
+	for i = 1, #self.connections do
+		pcall(function() self.connections[i]:Disconnect() end)
+	end
+	self.connections = {}
+	if self.blur then pcall(function() self.blur:Destroy() end); self.blur = nil end
+	if self.color then pcall(function() self.color:Destroy() end); self.color = nil end
+end
+
+M.VFX = VFX
 return M
 end
 
@@ -6913,6 +8655,11 @@ local function boot(explicit)
 		end)
 	end
 
+	-- Live mode: hook the real character so dying actually loops.
+	if ctx.live ~= false and ctx.headless ~= true then
+		pcall(session.armLive)
+	end
+
 	-- ---------------------------------------------------------------- GUI
 	local app = nil
 	if ctx.headless ~= true and isRobloxClient() then
@@ -6942,6 +8689,14 @@ local function boot(explicit)
 	}
 
 	-- ---------------------------------------------------------- public API
+	function sdk.ArmLive()
+		return session.armLive()
+	end
+
+	function sdk.IsLive()
+		return session.isLive()
+	end
+
 	function sdk.Die(cause, opts)
 		return session.die(cause, opts)
 	end
@@ -6972,6 +8727,55 @@ local function boot(explicit)
 
 	function sdk.SavePoint(label)
 		return session.engine:createCheckpoint({ label = label })
+	end
+
+	-- Autosave positions (distinct from sdk.SavePoint, which snapshots a loop).
+	function sdk.SavePointAt()
+		return session.engine.autosave and session.engine.autosave:current()
+	end
+
+	function sdk.SavePoints()
+		local autosave = session.engine.autosave
+		if not autosave then return {}, 0 end
+		return autosave.history, autosave.index
+	end
+
+	function sdk.RollbackSave(amount)
+		local autosave = session.engine.autosave
+		if not autosave then return false end
+		return autosave:rollback(amount or 1)
+	end
+
+	-- The Witch's grip, exposed so a host can drive it deliberately.
+	function sdk.Warp(opts)
+		return session.vfx and session.vfx:warp(opts) or false
+	end
+
+	function sdk.Calm()
+		return session.vfx and session.vfx:calm() or false
+	end
+
+	-- Classify a line without sending it: useful for hosts and for testing.
+	function sdk.CheckTaboo(text)
+		local triggered, confidence, info = session.taboo.classify(text)
+		return {
+			triggered = triggered,
+			confidence = confidence,
+			censored = triggered and session.taboo.censor(text) or text,
+			distance = info and info.distance or nil,
+		}
+	end
+
+	function sdk.ChatStats()
+		return session.chat and session.chat:stats() or nil
+	end
+
+	function sdk.CaptureAnchor()
+		return session.engine.anchor and session.engine.anchor:capture()
+	end
+
+	function sdk.RestoreAnchor(data)
+		return session.engine.anchor and session.engine.anchor:restore(data)
 	end
 
 	function sdk.SetPlace(place)

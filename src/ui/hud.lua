@@ -37,6 +37,7 @@ function M.create(parent, session, opts)
 		Name = "RBD_HUD",
 		Size = UDim2.new(0, 268, 0, 148),
 		Position = UDim2.new(1, -288, 0, 24),
+		Size = UDim2.new(0, 268, 0, 176),
 		BackgroundColor3 = color(theme, "windowBg", { 14, 10, 16 }),
 		BackgroundTransparency = 0.12,
 	})
@@ -110,9 +111,18 @@ function M.create(parent, session, opts)
 		TextColor3 = color(theme, "textDim", { 158, 140, 150 }),
 	})
 
+	-- The save point counter. It ticks down on its own, which is the whole
+	-- point: you do not control it.
+	local savePoint = Widgets.label(panel, "Save 30s · 1/1", {
+		Position = UDim2.new(0, 12, 0, 132),
+		Size = UDim2.new(1, -24, 0, 14),
+		TextSize = 10,
+		TextColor3 = color(theme, "textDim", { 158, 140, 150 }),
+	})
+
 	local last = Widgets.label(panel, "", {
-		Position = UDim2.new(0, 12, 0, 116),
-		Size = UDim2.new(1, -24, 0, 24),
+		Position = UDim2.new(0, 12, 0, 146),
+		Size = UDim2.new(1, -24, 0, 22),
 		TextSize = 10,
 		TextWrapped = true,
 		TextColor3 = color(theme, "accent", { 196, 32, 58 }),
@@ -141,6 +151,20 @@ function M.create(parent, session, opts)
 			traumaFill.Size = UDim2.new(ratio, 0, 1, 0)
 		end
 		deaths.Text = string.format("%d deaths remembered", status.deaths)
+		if savePoint then
+			local autosave = session.engine.autosave
+			local seconds = autosave and math.max(0, math.floor(autosave.countdown)) or 30
+			savePoint.Text = string.format(
+				"Save %ds \194\183 %s%s",
+				seconds,
+				tostring(status.savePoint or "0/0"),
+				(status.rapidDeaths or 0) > 0 and ("  \226\154\160 rapid x" .. tostring(status.rapidDeaths)) or ""
+			)
+			-- Turn red while deaths are coming too fast to survive.
+			savePoint.TextColor3 = (status.rapidDeaths or 0) > 0
+				and color(theme, "danger", { 226, 58, 74 })
+				or color(theme, "textDim", { 158, 140, 150 })
+		end
 		local row = session.engine.lastDeath
 		last.Text = row and session.engine.ledger:tell(row) or ""
 		return stamp.Text
